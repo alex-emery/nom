@@ -1,0 +1,29 @@
+nom
+Copyright 2026 alex-emery. All rights reserved.
+
+This licence covers nom's binaries, published in the releases of
+https://github.com/alex-emery/nom ("the Software").
+
+Permission is granted, free of charge, to download the Software from those
+releases, install it, and use it on any number of computers, for any purpose.
+
+You may also give others unmodified copies of the Software, free of charge,
+with this LICENSE and THIRD-PARTY.md alongside. This licence gives no
+permission to modify, adapt or translate the Software, or to distribute a
+modified copy. You may not reverse engineer, decompile or disassemble the
+Software, except to the extent that applicable law, or a licence listed in
+THIRD-PARTY.md, allows it.
+
+The Software contains third-party components under their own licences, listed
+with their notices in THIRD-PARTY.md. Those licences, not this one, govern
+those components, and nothing in this licence limits the rights they give you.
+
+This licence ends automatically if you break its terms.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHOR OR COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
