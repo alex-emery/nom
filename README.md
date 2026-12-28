@@ -1,5 +1,10 @@
 # nom
 
+![nom: splitting panes beside a coding agent, answering another agent that is waiting for permission, then opening a release running on a second host](assets/demo.webp)
+
+This is nom itself, driven by a script. The project and the programs' output,
+the agents' included, are made up.
+
 nom is rex's Linux client: a GTK desk for your rex hosts. It shows and drives
 the sessions on them, as rex's Mac app does on the Mac, and tells you when a
 terminal needs you.
