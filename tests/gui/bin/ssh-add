@@ -1,0 +1,32 @@
+#!/usr/bin/env -S python3 -I -B
+import json
+import os
+from pathlib import Path
+import sys
+import time
+
+
+def main(argv):
+    agent = os.environ.get("SSH_AUTH_SOCK", "")
+    with (Path(os.environ["XDG_RUNTIME_DIR"]) / "ssh-add.log").open("a") as calls:
+        calls.write(json.dumps({"argv": argv, "agent": agent, "pid": os.getpid()}) + "\n")
+    try:
+        holds = Path(agent).read_text().strip()
+    except OSError:
+        print("Could not open a connection to your authentication agent.", file=sys.stderr)
+        return 2
+    if holds == "keys":
+        print("256 SHA256:nom-stub-fingerprint nom-stub-key-comment (ED25519)")
+        return 0
+    if holds == "refuses":
+        print("error fetching identities: agent refused operation", file=sys.stderr)
+        return 1
+    if holds == "slow":
+        time.sleep(20)
+        return 2
+    print("The agent has no identities.")
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

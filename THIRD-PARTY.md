@@ -1,9 +1,10 @@
 # Third-party notices
 
-`nom-gui`, the binary in this repository's releases, contains the third-party
-works below. Each is used under the licence named here, and its notice follows.
-nom's own licence, in [LICENSE](LICENSE), does not cover them, and nothing in it
-limits the rights their licences give you.
+`nom-gui`, built from this source and published in this repository's releases,
+contains the third-party works below, and the source tree carries copies of some
+of them and a few more. Each is used under the licence named here, and its
+notice follows. nom's own licence, in [LICENSE](LICENSE), does not cover them,
+and nothing in it limits the rights their licences give you.
 
 ## Code compiled into nom-gui
 
@@ -11,7 +12,9 @@ limits the rights their licences give you.
 
 nom keeps each terminal's state with `ghostty-vt`, the terminal library of
 [Ghostty](https://github.com/ghostty-org/ghostty), at commit
-`0fa3d577a5614150ff8e2c152de5fb9d5c6d2dec`. MIT License:
+`0fa3d577a5614150ff8e2c152de5fb9d5c6d2dec`, with one line of its
+`terminal/search/sliding_window.zig` corrected as `build.zig` builds it. MIT
+License:
 
 ```text
 MIT License
@@ -36,6 +39,9 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+nom's own source also carries one function taken from Ghostty, `decodePng` in
+`src/term/terminal.zig`, under the same licence.
 
 Ghostty's terminal code in turn contains a UTF-8 decoder based on Bjoern
 Hoehrmann's (see [Bjoern Hoehrmann's UTF-8 decoder](#bjoern-hoehrmanns-utf-8-decoder)),
@@ -443,6 +449,18 @@ given.
 
 The change from each reference: redrawn as a single flat colour on a 16-pixel
 grid. nom's other icons are nom's own drawings.
+
+## Files in the source tree only
+
+These are used to build or test nom and are not part of `nom-gui`.
+
+- `tests/gui/fonts/nom-fixture-sans-regular.ttf`: a renamed subset of Adwaita
+  Sans, for the window tests, under the SIL Open Font License 1.1. Its notice is
+  beside it in [OFL-Adwaita.txt](tests/gui/fonts/OFL-Adwaita.txt).
+- `tests/gui/virtual-keyboard.xml` and `tests/gui/virtual-pointer.xml`: the
+  Wayland `virtual_keyboard_unstable_v1` and `wlr_virtual_pointer_unstable_v1`
+  protocol descriptions. Each file holds its own copyright and MIT-style
+  licence notice.
 
 ## Libraries used from your system
 

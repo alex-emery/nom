@@ -4,9 +4,6 @@ nom is rex's Linux client: a GTK desk for your rex hosts. It shows and drives
 the sessions on them, as rex's Mac app does on the Mac, and tells you when a
 terminal needs you.
 
-nom is published here as a binary: this repository holds its releases, its
-licence and its third-party notices.
-
 ## Status
 
 Pre-release. Versions are 0.0.x, and behaviour can change from one release to
@@ -21,10 +18,10 @@ the next.
   newer works. It has also run on GTK 4.24 with libadwaita 1.10. On Ubuntu:
 
   ```sh
-  sudo apt install libgtk-4-1 libadwaita-1-0 libepoxy0 libfontconfig1 libfreetype6 libharfbuzz0b libpango-1.0-0 libpangoft2-1.0-0 libgstreamer1.0-0 gstreamer1.0-plugins-base
+  sudo apt install libgtk-4-1 libadwaita-1-0 libepoxy0 libfontconfig1 libfreetype6 libharfbuzz0b libpango-1.0-0 libpangoft2-1.0-0 libgstreamer1.0-0 gstreamer1.0-plugins-base gstreamer1.0-plugins-good
   ```
 
-  `gstreamer1.0-plugins-base` is only needed for sounds.
+  The two `gstreamer1.0-plugins` packages are only needed for sound.
 - A rex server that speaks rex's API revision 27 or later, on this machine or
   on a host you can reach.
 - `rex` on your PATH, for Forward Port….
@@ -49,9 +46,11 @@ running keeps going until you restart it.
 
 ## Connections
 
-nom dials only the rex hosts you add. It also asks this repository's newest
-release page which release is newest, at launch and once a day, sending only
-your IP address and the user agent `nom/<version>`.
+nom dials only the rex hosts you add. A release build also asks this
+repository's newest release page which release is newest, at launch and once a
+day, sending only your IP address and the user agent `nom/<version>`; a
+development build, such as one you build yourself without `-Dversion`, never
+does.
 
 ## Uninstall
 
@@ -70,6 +69,17 @@ Start nom from a shell:
 - `nom-gui --rex HOST` dials a rex host by name; `--rex` also takes
   `https://HOST`, `http://HOST:PORT` and `unix:///PATH`.
 
+On sway, two lines in `~/.config/sway/config` make a key show and hide nom,
+starting it if it isn't running:
+
+```
+for_window [app_id="dev.nom.Terminal"] move scratchpad, scratchpad show, resize set 80 ppt 60 ppt, move position 10 ppt 0
+bindsym $mod+grave exec swaymsg '[app_id="dev.nom.Terminal"] scratchpad show' || nom-gui
+```
+
+nom then floats instead of tiling, and showing it over a fullscreen app ends
+that app's fullscreen.
+
 ## Files
 
 - Settings: `~/.config/nom/config.toml` (`$XDG_CONFIG_HOME/nom`), applied as
@@ -78,6 +88,38 @@ Start nom from a shell:
   `~/.local/state/nom/prefs.json` (`$XDG_STATE_HOME/nom`).
 - The log: `~/.local/state/nom/nom.log`. It holds ids, counts, times and
   reasons, never terminal content.
+
+## Building from source
+
+You need:
+
+- [mise](https://mise.jdx.dev), which installs Zig 0.17.0 (`mise.toml`).
+- GTK 4.14 or later, libadwaita 1.5 or later, epoxy 1.5.8 or later, GStreamer,
+  fontconfig, FreeType, HarfBuzz and Pango, with their development files, found
+  through pkg-config.
+- Python 3, which the build runs to generate the C bindings.
+
+```sh
+mise install
+mise run build    # zig-out/bin/nom-gui
+```
+
+`zig-out/bin/nom-gui` dials `$XDG_RUNTIME_DIR/rex/server.sock` unless `--rex`
+names another server.
+
+## Tests
+
+```sh
+mise run test        # the layering check and the unit tests
+mise run test-gui    # the GTK window tests on a private headless compositor
+mise run fmt         # check formatting
+```
+
+`mise run test-gui` also needs `rex` on your PATH, sway (run headless, never on
+your display), openssl, wayland-scanner, a C compiler (`cc`) and the DejaVu
+Sans Mono font. It starts its own throwaway rex servers.
+
+[GLOSSARY.md](GLOSSARY.md) has the words the code uses.
 
 ## Reporting a problem
 
@@ -89,6 +131,6 @@ read them over before you attach them.
 
 ## Licence
 
-nom is free to download and use, under the terms in [LICENSE](LICENSE). Its
-source is not published. It contains third-party components under their own
-licences, listed with their notices in [THIRD-PARTY.md](THIRD-PARTY.md).
+nom is under the MIT licence, in [LICENSE](LICENSE). Its third-party parts keep
+their own licences, listed with their notices in
+[THIRD-PARTY.md](THIRD-PARTY.md).
