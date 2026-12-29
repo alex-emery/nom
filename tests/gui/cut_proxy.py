@@ -28,7 +28,7 @@ import struct
 import sys
 import threading
 
-REVISION_REFUSAL = b"no common API revision: server speaks 0 to 19, client needs 27 to 64; update the server"
+REVISION_REFUSAL = b"no common API revision: server speaks 0 to 19, client needs 27 to 75; update the server"
 
 lock = threading.Lock()
 links = {}

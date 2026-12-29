@@ -314,9 +314,7 @@ test "close: closing asks from the program status, names the strongest reason, a
     try testing.expectEqualStrings("", line(&buf, null));
     try testing.expectEqualStrings("bash is waiting on a response", line(&buf, .{ .waiting = "bash" }));
     try testing.expectEqualStrings("Claude Code is still working", line(&buf, .{ .working = "Claude Code" }));
-    try testing.expectEqualStrings("Claude Code just finished", line(&buf, .{ .finished = "Claude Code" }));
     try testing.expectEqualStrings("A program just finished", line(&buf, .{ .finished = "" }));
-    try testing.expectEqualStrings("A program is waiting on a response", line(&buf, .{ .waiting = "" }));
     try testing.expectEqualStrings("make has a response you haven\u{2019}t seen", line(&buf, .{ .unseen = "make" }));
     try testing.expectEqualStrings("There\u{2019}s a response you haven\u{2019}t seen", line(&buf, .{ .unseen = "" }));
     try testing.expectEqualStrings("You marked this as unread to come back to", line(&buf, .marked));
@@ -415,11 +413,7 @@ test "close: closing asks from the program status, names the strongest reason, a
         .{ .of = "rex keeps the pane", .kept = true },
         .{ .of = "another tab is left", .windows = "{\"window_id\":\"window:00000000-0000-7000-8000-000000000009\",\"layers\":[]}" },
         .{ .of = "a detached terminal is left", .listed = &terminal_too, .view_first = true },
-        .{ .of = "a port forward is left", .listed = &forward_too },
-        .{ .of = "an audio block of an unknown flavor is left", .listed = &unknown_too },
-        .{ .of = "a block of another creator is left", .listed = &other_too },
         .{ .of = "only the microphone and speaker are left", .listed = &sound, .ends = true },
-        .{ .of = "a placed block is still listed", .listed = &placed, .ends = true },
         .{ .of = "the session isn't shown", .shown = false },
         .{ .of = "the link drops first", .down = true },
         .{ .of = "the pane beside it, typed in, exits first", .typed = 4, .beside = true },

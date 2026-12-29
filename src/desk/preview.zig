@@ -64,7 +64,7 @@ const test_term = @import("../term/test_term.zig");
 
 test "Preview File names a file link's path or the word under the cell and nothing for a link elsewhere, keeping a crafted name whole for rex to read" {
     const a = testing.allocator;
-    var screen = try model.Viewport.init(a, .{ .cols = 30, .rows = 7, .buffer_len = 7 });
+    var screen = try model.Viewport.init(a, .{ .cols = 30, .rows = 7 });
     defer screen.deinit();
     const linked = [_]struct { uri: []const u8, want: ?[]const u8 }{
         .{ .uri = "file://studio/tmp/a%0Ab%01", .want = "/tmp/a\nb\x01" },

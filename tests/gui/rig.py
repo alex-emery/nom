@@ -77,7 +77,6 @@ class Rig:
 
     def __init__(self, root, output):
         self.root, self.output = Path(root), Path(output)
-        self.clock = time.monotonic
         self._owned = []
         self._guardian = None
         self.output_resolution = "1600x1000"
@@ -147,12 +146,12 @@ class Rig:
         # past the deadline: a state the client reached in time is still
         # observed, and a client that never reaches it fails two checks
         # after its budget, not later.
-        start = self.clock()
+        start = time.monotonic()
         deadline = start + timeout
         readiness_error = None
         late = 0
         while late < 2:
-            late += self.clock() >= deadline
+            late += time.monotonic() >= deadline
             try:
                 result = predicate()
             except (FileNotFoundError, json.JSONDecodeError) as error:
@@ -167,7 +166,7 @@ class Rig:
             time.sleep(.02)
         raise AssertionError("timed out waiting for " + description +
                              (": " + readiness_error if readiness_error else "") +
-                             f" ({self.clock() - start:.1f} s elapsed, budget {timeout} s)")
+                             f" ({time.monotonic() - start:.1f} s elapsed, budget {timeout} s)")
 
     def close(self):
         errors = []

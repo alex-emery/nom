@@ -2,11 +2,6 @@
 const std = @import("std");
 
 pub const max_input_bytes: usize = 4096;
-pub const max_clipboard_bytes: usize = 16 * 1024;
-
-pub fn validClipboardText(text: []const u8) bool {
-    return text.len <= max_clipboard_bytes and std.unicode.utf8ValidateSlice(text) and std.mem.indexOfScalar(u8, text, 0) == null;
-}
 
 pub fn validText(text: []const u8) bool {
     return text.len > 0 and std.unicode.utf8ValidateSlice(text) and std.mem.indexOfScalar(u8, text, 0) == null;
@@ -110,8 +105,6 @@ pub fn payload(event: KeyEvent, mods: *[Mods.max_text]u8, consumed: *[Mods.max_t
     };
 }
 
-/// client.key's arguments; `prefix` holds a sequence's earlier keys, as
-/// the server spells them, when `event` ends one.
 pub fn clientKey(a: std.mem.Allocator, session_id: anytype, block_id: anytype, event: KeyEvent, prefix: ?[]const []const u8) ![]u8 {
     var mods: [Mods.max_text]u8 = undefined;
     var consumed: [Mods.max_text]u8 = undefined;

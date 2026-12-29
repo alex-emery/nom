@@ -1,67 +1,41 @@
 #!/usr/bin/env python3
 """Generate Zig bindings for the host's GTK, font and OS headers."""
 import argparse
-import os
 import shlex
 import subprocess
 import tempfile
 from pathlib import Path
 
 
-_BINDING_SOURCE = r'''#include <glib.h>
-#include <gdk/gdk.h>
-#define __GDK_H_INSIDE__ 1
-#include <gtk/gtk.h>
+_BINDING_SOURCE = r'''#include <gtk/gtk.h>
 #include <adwaita.h>
 #include <epoxy/gl.h>
 #include <gst/gst.h>
 #include <glib-unix.h>
-#undef __GDK_H_INSIDE__
 '''
 
 _FONT_SOURCE = r'''#include <fontconfig/fontconfig.h>
-#include <freetype2/freetype/freetype.h>
+#include <freetype2/freetype/ftbbox.h>
+#include <freetype2/freetype/ftoutln.h>
 #include <freetype2/freetype/ftsynth.h>
-#include <harfbuzz/hb.h>
 #include <harfbuzz/hb-ft.h>
 '''
 
 
-def _write_if_changed(path: Path, contents: bytes) -> None:
-    if path.exists() and path.read_bytes() == contents:
-        return
-    with tempfile.NamedTemporaryFile(prefix=f'{path.name}-', dir=path.parent,
-                                     delete=False) as temporary:
-        temporary.write(contents)
-        temporary_path = Path(temporary.name)
-    try:
-        os.replace(temporary_path, path)
-    except BaseException:
-        temporary_path.unlink(missing_ok=True)
-        raise
-
-
 def _translate(translator: str, zig_lib: str, aro_resource_dir: str,
                header: Path, output: Path, include_flags: list[str]) -> None:
-    with tempfile.NamedTemporaryFile(prefix=f'{output.stem}-', suffix='.zig',
-                                     dir=output.parent, delete=False) as generated:
-        temporary_path = Path(generated.name)
-    try:
-        subprocess.run([
-            translator,
-            f'--zig-lib={zig_lib}',
-            '-lc',
-            '-fmodule-libs',
-            f'-o={temporary_path}',
-            '--',
-            '-resource-dir', aro_resource_dir,
-            '-w',
-            *include_flags,
-            str(header),
-        ], check=True)
-        _write_if_changed(output, temporary_path.read_bytes())
-    finally:
-        temporary_path.unlink(missing_ok=True)
+    subprocess.run([
+        translator,
+        f'--zig-lib={zig_lib}',
+        '-lc',
+        '-fmodule-libs',
+        f'-o={output}',
+        '--',
+        '-resource-dir', aro_resource_dir,
+        '-w',
+        *include_flags,
+        str(header),
+    ], check=True)
 
 
 def generate(root: Path, translator: str, zig_lib: str, aro_resource_dir: str,

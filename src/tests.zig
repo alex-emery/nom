@@ -63,10 +63,10 @@ test {
     _ = @import("ws/websocket.zig");
     _ = @import("ws/websocket_client.zig");
     _ = @import("term/fit.zig");
-    _ = @import("term/stream.zig");
     _ = @import("term/keys.zig");
     _ = @import("term/pane.zig");
     _ = @import("term/terminal.zig");
+    _ = @import("term/presentation.zig");
     _ = @import("term/find.zig");
     _ = @import("term/copy_mode.zig");
     _ = @import("desk/copy_keys.zig");

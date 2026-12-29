@@ -54,6 +54,11 @@ pub fn build(b: *std.Build) void {
     const gui_imports = [_]std.Build.Module.Import{
         .{ .name = "ghostty-vt", .module = gui_ghostty.module("ghostty-vt") },
         .{ .name = "wuffs", .module = wuffsModule(gui_ghostty) },
+        .{ .name = "uucode", .module = gui_ghostty.module("ghostty-vt").import_table.get("uucode").? },
+        .{ .name = "nerd_font", .module = nerdFontModule(b, gui_ghostty) },
+        .{ .name = "symbols_nerd_font", .module = b.createModule(.{ .root_source_file = b.dependency("nerd_fonts_symbols_only", .{}).path("SymbolsNerdFont-Regular.ttf") }) },
+        .{ .name = "noto_color_emoji", .module = b.createModule(.{ .root_source_file = gui_ghostty.path("src/font/res/NotoColorEmoji.ttf") }) },
+        .{ .name = "noto_emoji", .module = b.createModule(.{ .root_source_file = gui_ghostty.path("src/font/res/NotoEmoji-Regular.ttf") }) },
         .{ .name = "gtk_c", .module = c_modules[0] },
         .{ .name = "font_c", .module = c_modules[1] },
         .{ .name = "os_c", .module = c_modules[2] },
@@ -148,6 +153,26 @@ fn correctedGhostty(b: *std.Build, dep: *std.Build.Dependency) std.Build.LazyPat
 /// decoder nom hands it is the same one, with no second C compile.
 fn wuffsModule(dep: *std.Build.Dependency) *std.Build.Module {
     return dep.module("ghostty-vt").import_table.get("wuffs").?;
+}
+
+fn nerdFontModule(b: *std.Build, dep: *std.Build.Dependency) *std.Build.Module {
+    const source = b.addWriteFiles();
+    for ([_][]const u8{ "font/Glyph.zig", "font/Metrics.zig", "font/nerd_font_attributes.zig", "font/nerd_font_tables.zig", "unicode/lut.zig", "unicode/symbols_table.zig" }) |path|
+        _ = source.addCopyFile(dep.path(b.fmt("src/{s}", .{path})), path);
+    _ = source.add("quirks.zig", "pub const inlineAssert = @import(\"std\").debug.assert;\n");
+    for ([_][]const u8{ "config.zig", "datastruct/comparison.zig" }) |imported_only_by_its_tests| _ = source.add(imported_only_by_its_tests, "");
+    const root = source.add("nerd_font.zig",
+        \\const Glyph = @import("font/Glyph.zig");
+        \\pub const Metrics = @import("font/Metrics.zig");
+        \\pub const Size = Glyph.Size;
+        \\pub const Constraint = Glyph.RenderOptions.Constraint;
+        \\pub const getConstraint = @import("font/nerd_font_attributes.zig").getConstraint;
+        \\pub fn isSymbol(cp: u21) bool {
+        \\    return @import("unicode/symbols_table.zig").table.get(cp);
+        \\}
+        \\
+    );
+    return b.createModule(.{ .root_source_file = root, .imports = &.{.{ .name = "symbols_tables", .module = dep.module("ghostty-vt").import_table.get("symbols_tables").? }} });
 }
 
 /// A GUI test run resolves fonts only through a private copy of the fixture

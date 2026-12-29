@@ -201,6 +201,16 @@ class WithRex(unittest.TestCase):
                         self.assertRaisesRegex(hd.HeadlessDisplayError, "HOME is outside the private run"):
                     hd.command_environment(tmp, "wayland-1", tmp / "sway", "pointer", "keyboard")
 
+    def test_a_root_too_long_for_the_window_tests_fails_the_run_before_the_command(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            deep = tmp / ("d" * hd.LONGEST_ROOT)
+            deep.mkdir()
+            with mock.patch.object(tempfile, "tempdir", str(deep)), \
+                    self.assertRaisesRegex(hd.HeadlessDisplayError, "set TMPDIR to a shorter folder"):
+                self.run_with_rex(tmp, rex=FAKE_REX)
+            self.assertFalse((tmp / "seen").exists())
+
     def test_no_rex_fails_the_run_before_the_command(self):
         real_which = hd.shutil.which
         with tempfile.TemporaryDirectory() as tmp, \

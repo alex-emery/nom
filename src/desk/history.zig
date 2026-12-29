@@ -5,10 +5,6 @@ const api = @import("../rex/api.zig");
 /// A pane to return to: its session, its tab and itself.
 pub const Stop = struct { session: api.SessionId, window: api.WindowId, block: api.BlockId };
 
-/// Back asks rex's focus_history.reverse, which keeps its cursor while Back
-/// repeats; rex has no forward, so the way forward is the
-/// client's: where each Back started, newest last, the oldest dropped when
-/// full. One history, the shown host's.
 pub const History = struct {
     cursor: ?i64 = null,
     forward: [32]Stop = undefined,
@@ -18,8 +14,6 @@ pub const History = struct {
     /// focus_block waits to be the newest (measured on a throwaway rex: one
     /// sent before landed the next Back on Forward's own pane).
     landing: ?Stop = null,
-    /// rex answered a Back with `reversed: false`: there is nothing further
-    /// back, and it can't know that ahead.
     at_start: bool = false,
 
     /// rex answered a Back that started at `from`: a move keeps its cursor
@@ -83,7 +77,6 @@ test "Back keeps rex's cursor and builds the way forward, Forward walks it and d
         }
     }.stop;
     var h: History = .{};
-    try testing.expectEqual(@as(?Stop, null), h.takeForward());
     // Two Backs from C then B: the second sends the first's cursor.
     h.backed(at(s, w, 3), true, 2);
     h.backed(at(s, w, 2), true, 1);

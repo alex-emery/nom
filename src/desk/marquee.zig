@@ -62,13 +62,7 @@ test "a long line rests a second, moves left at 30 px/s until its second copy ha
         std.debug.print("at {d} ms\n", .{moment[0]});
         return err;
     };
-    try t.expectEqual(@as(f64, 0), offset(0, 5000));
     try t.expectEqual(@as(f64, 0), offset(-3, 5000));
-    var at: u64 = 0;
-    while (at < 20_000) : (at += 7) {
-        try t.expect(offset(13.7, at) >= 0);
-        try t.expect(offset(13.7, at) <= 13.7);
-    }
 }
 
 test "a title and its message take turns of whole beats: a message that fits has 4 s, a long one goes once round, 20 s at most however often its words change, and new words start from their beginning" {

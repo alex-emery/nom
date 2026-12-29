@@ -427,15 +427,11 @@ pub const TerminalWidget = struct {
             if (self.why != null) self.calls.settle(self.calls.ctx, self);
             self.why = null;
         }
-        const bg = self.theme.background;
-        c.glViewport(0, 0, @intCast(self.fb_w), @intCast(self.fb_h));
-        c.glClearColor(channel(bg, 16), channel(bg, 8), channel(bg, 0), 1);
-        c.glClear(c.GL_COLOR_BUFFER_BIT);
         if (self.fb_w == 0 or self.fb_h == 0) return;
         const shared = self.pane.shared.lock();
         defer self.pane.shared.unlock();
         self.drawn = shared.generation;
-        const v: *const model.Viewport = if (shared.viewport) |*held| held else return;
+        const v: *const model.Viewport = if (shared.viewport) |*held| held else return renderer.begin(self.fb_w, self.fb_h);
         self.takeImages(renderer, &shared.pixels);
         const placement = if (self.size_pending)
             fit.pendingPlacement(self.fb_w, self.fb_h, v, m.cell_w, m.cell_h, pad)
@@ -780,10 +776,6 @@ fn buttonsOf(state: c.GdkModifierType) pointer.Buttons {
 fn onBlink(data: ?*anyopaque) callconv(.c) c.gboolean {
     c.gtk_gl_area_queue_render(@ptrCast(from(data).area));
     return 1;
-}
-
-fn channel(rgb: u24, shift: u5) f32 {
-    return @as(f32, @floatFromInt((rgb >> shift) & 0xff)) / 255;
 }
 
 fn from(data: ?*anyopaque) *TerminalWidget {

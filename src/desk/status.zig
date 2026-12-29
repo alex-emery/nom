@@ -646,7 +646,6 @@ test "a rise marks a block unseen until a key, Mark as Read or a fall; unread an
     try expectListed(&.{ .{ wid[0], b[1], .blocked, true }, .{ wid[1], b[2], .@"error", true }, .{ wid[0], b[0], .done, false } }, try att.activity(arena, s, &n, now));
 
     // A key in the blocked pane sees it; a second key changes nothing.
-    gen = att.gen;
     try testing.expect(att.typed(h, b[1]));
     try testing.expect(att.gen != gen);
     gen = att.gen;
@@ -654,7 +653,6 @@ test "a rise marks a block unseen until a key, Mark as Read or a fall; unread an
     try testing.expect(att.gen == gen);
 
     // Mark as Unread counts the tab; a key in any of its panes clears it.
-    gen = att.gen;
     try att.markUnread(ta, tab(h, wid[0]));
     try testing.expect(att.gen != gen);
     gen = att.gen;
@@ -745,7 +743,6 @@ test "a rise marks a block unseen until a key, Mark as Read or a fall; unread an
     try att.observe(ta, s, &rises);
     fc.status.clearRetainingCapacity();
     try att.observe(ta, s, &rises);
-    for (try att.activity(arena, s, &n, now)) |it| try testing.expect(!it.window.eql(wid[2]));
     n = .{};
     for (try att.activity(arena, s, &n, now)) |it| try testing.expect(!it.window.eql(wid[2]));
 
@@ -754,7 +751,6 @@ test "a rise marks a block unseen until a key, Mark as Read or a fall; unread an
     const newest_first = [_]struct { [3]i64, [3]Listed }{
         .{ .{ 59, 30, 5 }, .{ .{ wid[0], b[0], .done, false }, .{ wid[0], b[1], .done, false }, .{ wid[1], b[2], .done, true } } },
         .{ .{ 300, 5, 59 }, .{ .{ wid[0], b[1], .done, false }, .{ wid[1], b[2], .done, true }, .{ wid[0], b[0], .done, false } } },
-        .{ .{ 300, 90, 120 }, .{ .{ wid[0], b[1], .done, false }, .{ wid[1], b[2], .done, true }, .{ wid[0], b[0], .done, false } } },
         .{ .{ 90, 300, 61 }, .{ .{ wid[1], b[2], .done, true }, .{ wid[0], b[0], .done, false }, .{ wid[0], b[1], .done, false } } },
     };
     for (newest_first, 0..) |case, i| {

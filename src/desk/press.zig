@@ -116,9 +116,7 @@ pub const State = struct {
 };
 
 pub const Forward = struct {
-    /// The function binding that takes the sequence, or null for none: the
-    /// last key alone then reaches the block.
-    binding: ?*const Binding,
+    lua: bool,
     /// The keys before the last, as the server spells them.
     prefix: []const []const u8,
 };
@@ -128,7 +126,6 @@ pub const Outcome = union(enum) {
     pass,
     /// A client action, a server action or a block action.
     run: *const Binding,
-    /// client.key with the earlier keys in prefix.
     forward: Forward,
     /// A sequence goes on: the hint pill shows.
     wait,
@@ -158,20 +155,20 @@ pub fn decide(s: *State, km: *const Keymap, p: Press, repeat: bool, ctx: actions
             const spelled = s.lead.?.spelled[0..s.prefix_len];
             s.cancel();
             if (isEscape(p)) return .cancel;
-            return .{ .forward = .{ .binding = null, .prefix = spelled } };
+            return .{ .forward = .{ .lua = false, .prefix = spelled } };
         };
         if (b.keys.len > s.prefix_len + 1) return s.leadOn(b, p);
         const spelled = b.spelled[0..s.prefix_len];
         s.cancel();
-        if (std.mem.eql(u8, b.action, keymap.forward)) return .{ .forward = .{ .binding = b, .prefix = spelled } };
+        if (std.mem.eql(u8, b.action, keymap.forward)) return .{ .forward = .{ .lua = true, .prefix = spelled } };
         return s.running(b);
     }
-    if (found.binding) |b| {
+    if (found.binding) |b| if (b.block_type.len == 0) {
         if (b.keys.len > 1) return if (repeat) .swallow else s.leadOn(b, p);
-        if (std.mem.eql(u8, b.action, keymap.forward)) return .pass;
+        if (std.mem.eql(u8, b.action, keymap.forward)) return .{ .forward = .{ .lua = true, .prefix = &.{} } };
         if (repeat and !km.repeats(b)) return .swallow;
         return s.running(b);
-    }
+    };
     if (repeat) return .swallow;
     if (leaving) {
         s.exit();
@@ -193,10 +190,6 @@ pub fn runs(s: *const State, km: *const Keymap, p: Press, ctx: actions.Ctx) ?*co
 
 const Found = struct { binding: ?*const Binding = null, sealed: bool = false };
 
-/// The first available binding in the active scopes whose keys go on from
-/// the prefix with `p`: the modes newest first, then outside every mode
-/// when `root`. An exclusive mode, or a key a mode blocks, ends the walk
-/// after that mode's own bindings.
 fn walk(s: *const State, km: *const Keymap, p: Press, ctx: actions.Ctx, root: bool) Found {
     var i = s.mode_len;
     while (i > 0) {
@@ -364,7 +357,7 @@ test "a press runs, waits, forwards with its prefix, swallows, cancels or leaves
             .{ .p = escape, .want = .exit_mode },
             .{ .p = sidebar, .want = .run, .action = "client.sidebar.toggle" },
         } },
-        .{ .name = "Exit Mode leaves it", .steps = &.{ .{ .p = fixture.ctrl("m"), .want = .run, .action = "client.mode.enter", .modes = "resize" }, .{ .p = fixture.plain("q"), .want = .run, .action = "client.mode.exit" } } },
+        .{ .name = "the newest mode is asked first", .steps = &.{ .{ .p = fixture.ctrl("g"), .want = .run, .action = "client.mode.enter", .modes = "view" }, .{ .p = fixture.ctrl("m"), .want = .run, .action = "client.mode.enter", .modes = "view resize" }, .{ .p = fixture.plain("j"), .want = .swallow, .modes = "view resize" } } },
         .{ .name = "a mode passes what it doesn't bind and swallows what it blocks", .steps = &.{
             .{ .p = fixture.ctrl("g"), .want = .run, .action = "client.mode.enter", .modes = "view" },
             .{ .p = fixture.plain("z"), .want = .pass, .modes = "view" },
@@ -399,6 +392,10 @@ test "a press runs, waits, forwards with its prefix, swallows, cancels or leaves
             .{ .p = fixture.plain("c"), .want = .run, .action = "client.tab.new" },
         } },
         .{ .name = "held, a key that ran nothing is swallowed", .steps = &.{.{ .p = fixture.plain("z"), .repeat = true, .want = .swallow }} },
+        .{ .name = "a block type's key goes to its focused block, past the bindings that follow", .steps = &.{
+            .{ .p = .{ .ctrl = true, .shift = true, .name = "u", .typed = "U" }, .want = .pass },
+            .{ .p = .{ .ctrl = true, .shift = true, .name = "u", .typed = "U" }, .ctx = .{ .host_up = true, .session = true, .focused_creator = "com.superlogical.fs" }, .want = .wait },
+        } },
         .{ .name = "Enter Mode for a mode the keymap lacks falls through", .steps = &.{.{ .p = fixture.ctrl("e"), .want = .pass }} },
     };
     for (cases) |case| {
@@ -417,7 +414,7 @@ test "a press runs, waits, forwards with its prefix, swallows, cancels or leaves
                     s.ran();
                 },
                 .forward => |f| {
-                    try testing.expectEqualStrings(step.action, if (f.binding) |b| b.action else "");
+                    try testing.expectEqualStrings(step.action, if (f.lua) keymap.forward else "");
                     var buf: [64]u8 = undefined;
                     var fixed = std.heap.FixedBufferAllocator.init(&buf);
                     try testing.expectEqualStrings(step.prefix, try std.mem.join(fixed.allocator(), " ", f.prefix));
@@ -450,7 +447,6 @@ test "the hint panel lists each next key once with the first available title; th
         try testing.expectEqual(w[2], h.more);
     }
     try testing.expectEqual(@as(usize, 1), next(&s, &km, .{}, &rows).len);
-    s.reset();
 
     var groups: [8]Group = undefined;
     try testing.expect(modeView(&s, &km, &groups) == null);
@@ -472,7 +468,6 @@ test "the hint panel lists each next key once with the first available title; th
     try testing.expectEqual(@as(usize, 4), pick.groups.len);
     for (pick.groups) |g| try testing.expect(!g.esc);
     try testing.expect(!s.enter(&km, "nosuch", false));
-    s.exitAll();
     try testing.expect(s.enter(&km, "view", false));
     // With no key of its own to leave by, Escape gets its own group.
     const view = modeView(&s, &km, &groups).?;

@@ -26,9 +26,8 @@ pub const Page = struct {
     /// While the rows are set from rex's answer, no switch runs a call.
     refreshing: bool = false,
     held: struct { integrated: bool = false, naming: bool = false } = .{},
-    /// The status answers read, and the setup and remove calls made, for a test to count.
+    /// The status answers read, for a test to count.
     reads: u32 = 0,
-    calls: u32 = 0,
 
     pub fn create(win: *Window) ?*Page {
         const self = win.alloc.create(Page) catch return null;
@@ -68,7 +67,6 @@ pub const Page = struct {
     }
 
     fn call(self: *Page, which: integrations.Call) void {
-        self.calls += 1;
         self.setBusy(true);
         if (self.win.runSkill(which)) return;
         self.setBusy(false);

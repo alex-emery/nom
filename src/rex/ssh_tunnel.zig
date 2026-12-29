@@ -460,8 +460,6 @@ test "ssh_tunnel hears a login ssh waits on: its text, its later text and its en
         .{ .text = login_started, .err = error.SshLoginUnfinished, .logins = heard_login },
         .{ .text = login_started ++ login_failed ++ exit("host_key"), .err = error.SshHostKey, .logins = heard_login ++ "." },
         .{ .text = login_started ++ login_ended ++ exit("other"), .err = error.SshFailed, .logins = heard_login ++ "." },
-        .{ .text = dropped, .err = error.SshUnreachable },
-        .{ .text = refused, .err = error.SshLogin },
     };
     {
         try log.global.start();

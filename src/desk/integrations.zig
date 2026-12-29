@@ -5,7 +5,6 @@ const api = @import("../rex/api.zig");
 /// One thing rex installs for an agent: its skill, or its session-start hook.
 pub const Item = struct {
     kind: []const u8 = "",
-    path: []const u8 = "",
     /// current, outdated, missing, foreign, unreadable or unsupported.
     state: []const u8 = "",
 };

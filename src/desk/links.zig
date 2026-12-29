@@ -122,8 +122,6 @@ pub fn isTrusted(trusted: []const Trusted, scheme: []const u8) bool {
     return false;
 }
 
-/// A block is on this computer when its host_id is that of a server nom
-/// reaches over a unix socket; a block with none is remote.
 pub fn onThisComputer(block_host_id: []const u8, unix_host_ids: []const []const u8) bool {
     if (block_host_id.len == 0) return false;
     for (unix_host_ids) |id| if (std.mem.eql(u8, id, block_host_id)) return true;

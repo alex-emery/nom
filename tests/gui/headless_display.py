@@ -60,7 +60,7 @@ TLS_KEY = "NOM_GUI_TEST_TLS_KEY"
 HELPERS = "NOM_GUI_TEST_HELPERS"
 STUBS = Path(__file__).resolve().parent / "bin"
 THROWAWAY_REX = Path(__file__).resolve().parents[2] / "tools" / "throwaway_rex.sh"
-DEBUG = "HEADLESS_DISPLAY_DEBUG"
+LONGEST_ROOT = 47
 
 CALLER_HOME_DIRS = (("HOME", "home"), ("XDG_CONFIG_HOME", "config"),
                     ("XDG_CACHE_HOME", "cache"), ("XDG_STATE_HOME", "state"),
@@ -267,12 +267,7 @@ def exit_on_stop_signals():
 class PrivateDisplay:
     def __init__(self, root, output):
         self.root = root
-        self.rig, wayland_display, swaysock, pointer, keyboard, node = start_compositor(root, output)
-        if os.environ.get(DEBUG):
-            print(f"headless display: runtime dir {root}, wayland socket "
-                  f"{root / wayland_display}, sway pid {self.rig.sway.pid}, "
-                  f"render node {node or 'wlroots default'}",
-                  file=sys.stderr)
+        self.rig, wayland_display, swaysock, pointer, keyboard, _ = start_compositor(root, output)
         self.hosts = {}
         self.rex_envs = {}
         try:
@@ -307,11 +302,15 @@ def run(command, with_rex=False):
     # death: the stop signals become exits here, so the private display and
     # its runtime dir come down on every path.
     exit_on_stop_signals()
-    with tempfile.TemporaryDirectory(prefix="nom-headless-display-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="nom-") as temporary:
+        root = Path(temporary) / "rig"
+        if len(str(root)) > LONGEST_ROOT:
+            raise HeadlessDisplayError(f"the private root {root} is {len(str(root))} characters long, and the window tests' "
+                                       f"paths have room for {LONGEST_ROOT}: set TMPDIR to a shorter folder")
         output = Path(temporary) / "output"
         output.mkdir()
         death_signal = None
-        with PrivateDisplay(Path(temporary) / "rig", output) as display:
+        with PrivateDisplay(root, output) as display:
             env = display.env
             if with_rex:
                 env[REX] = display.start_rex("rex")

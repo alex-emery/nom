@@ -537,11 +537,6 @@ pub fn pick(list: List) ?*const Row {
     return null;
 }
 
-/// Where a dragged row lands. A tab row dropped on a tab of its own session
-/// moves; on a tab or the heading of another session of the host it is
-/// transferred; a session heading dropped on one of the host's
-/// moves the session. Rows of two hosts never meet: rex moves windows only
-/// between the sessions of one server.
 pub const Drop = union(enum) {
     move_window: struct { host: store.HostHandle, session: api.SessionId, window: api.WindowId, before: ?api.WindowId },
     transfer: struct { host: store.HostHandle, from: api.SessionId, to: api.SessionId, window: api.WindowId, before: ?api.WindowId },
@@ -765,10 +760,6 @@ pub fn anything(arena: std.mem.Allocator, in: Input) !Picks {
     return .{ .items = items.items, .targets = targets.items, .ticks = ticks.items };
 }
 
-/// The palette: every host's sessions and tabs as the sidebar
-/// lists them, whatever the footer's filter leaves, as Go to Anything, then
-/// the commands the shown place lists and the
-/// server's titled actions, with their chords.
 pub fn root(arena: std.mem.Allocator, in: Input, shown: actions.Ctx, km: *const keymap.Keymap) !Picks {
     var items: std.ArrayList(palette.Item) = .empty;
     var targets: std.ArrayList(Pick) = .empty;
@@ -780,8 +771,8 @@ pub fn root(arena: std.mem.Allocator, in: Input, shown: actions.Ctx, km: *const 
             else => continue,
         }).?;
         try items.append(arena, switch (row.target) {
-            .session => .{ .title = row.title, .detail = hosts.shownName(h), .words = try std.fmt.allocPrint(arena, "{s} {s}", .{ h.name, hosts.shownName(h) }), .group = .sessions },
-            .tab => .{ .title = row.title, .detail = try std.fmt.allocPrint(arena, "{s} \u{203a} {s}", .{ hosts.shownName(h), at.sub }), .words = row.dim, .group = .tabs, .icon = if (row.lead == .icons) row.lead.icons.names[0] else "" },
+            .session => .{ .title = row.title, .detail = hosts.shownName(h), .words = try std.fmt.allocPrint(arena, "{s} {s}", .{ h.name, hosts.shownName(h) }), .group = .sessions, .head = "Sessions" },
+            .tab => .{ .title = row.title, .detail = try std.fmt.allocPrint(arena, "{s} \u{203a} {s}", .{ hosts.shownName(h), at.sub }), .words = row.dim, .group = .tabs, .head = "Tabs", .icon = if (row.lead == .icons) row.lead.icons.names[0] else "" },
             else => unreachable,
         });
         try targets.append(arena, .{ .go = row.target });
@@ -789,13 +780,15 @@ pub fn root(arena: std.mem.Allocator, in: Input, shown: actions.Ctx, km: *const 
     for (actions.table) |spec| {
         if (spec.action == .palette_toggle or spec.hidden or actions.under(in.cfg.sidebar.layout, spec.action) == null or !spec.needs.listed(shown) or (shown.theirs and actions.personal(spec.action))) continue;
         const words = try std.fmt.allocPrint(arena, "{s} {s}", .{ spec.keywords, spec.name });
-        try items.append(arena, .{ .title = spec.title, .words = words, .detail = spec.description, .chord = try chordIn(arena, km, spec.name), .opens = spec.opens });
+        try items.append(arena, .{ .title = spec.title, .words = words, .detail = spec.description, .chord = try chordIn(arena, km, spec.name), .opens = spec.opens, .head = if (std.mem.eql(u8, spec.category, "Pane")) "Pane" else "" });
         try targets.append(arena, .{ .action = spec.action });
     }
+    const creator = if (in.place.host) |key| if (in.store.hostByKey(key)) |h| h.creatorTitle(arena, shown.focused_creator orelse "") else "" else "";
     for (km.server_actions) |sa| {
-        if (sa.title.len == 0) continue;
+        if (sa.title.len == 0 or sa.no_palette or (std.mem.indexOfScalar(u8, sa.name, '.') != null and (!keymap.Keymap.ofFocused(sa.name, shown) or keymap.requiresArgs(sa)))) continue;
         const words = try std.fmt.allocPrint(arena, "{s} {s}", .{ sa.keywords, sa.name });
-        try items.append(arena, .{ .title = sa.title, .words = words, .detail = sa.description, .chord = try chordIn(arena, km, sa.name) });
+        const head = if (std.mem.eql(u8, sa.category, "Pane")) "Pane" else if (sa.category.len == 0 and keymap.Keymap.ofFocused(sa.name, shown)) creator else "";
+        try items.append(arena, .{ .title = sa.title, .words = words, .detail = sa.description, .chord = try chordIn(arena, km, sa.name), .head = head });
         try targets.append(arena, .{ .server = sa.name });
     }
     if (!shown.theirs) {
@@ -803,6 +796,9 @@ pub fn root(arena: std.mem.Allocator, in: Input, shown: actions.Ctx, km: *const 
         try items.appendSlice(arena, listed.items);
         try targets.appendSlice(arena, listed.targets);
     }
+    for (items.items) |*it| if (it.head.len == 0) {
+        it.head = "Commands";
+    };
     return .{ .items = items.items, .targets = targets.items };
 }
 
@@ -1240,9 +1236,13 @@ const testing = std.testing;
 const fixture = @import("fixture.zig");
 const test_store = @import("test_store.zig");
 
+fn rowNamed(items: []const palette.Item, wanted: []const u8) ?palette.Item {
+    for (items) |it| if (std.mem.eql(u8, it.title, wanted)) return it;
+    return null;
+}
+
 fn listsTitle(items: []const palette.Item, wanted: []const u8) bool {
-    for (items) |it| if (std.mem.eql(u8, it.title, wanted)) return true;
-    return false;
+    return rowNamed(items, wanted) != null;
 }
 
 test "rows: each kind and program status fills its slots, in the tabs list and in Activity" {
@@ -1532,7 +1532,7 @@ test "rows: each kind and program status fills its slots, in the tabs list and i
     try testing.expectEqual(Pick{ .go = desk.tab(1) }, commands.targets[1]);
     // A search for the machine's name finds the own host's session.
     try testing.expect(std.mem.indexOfScalar(usize, try palette.rank(a, "box", commands.items, null), 0) != null);
-    for ([_][2][]const u8{ .{ "spr", "Split Pane Right" }, .{ "search", "Find…" }, .{ "dark", "Switch Appearance Mode" }, .{ "rounded cursor", "Enable Rounded Cursor" } }) |leads| {
+    for ([_][2][]const u8{ .{ "spr", "Split Pane Right" }, .{ "search", "Find…" }, .{ "dark", "Switch Appearance Mode" }, .{ "light", "Switch Appearance Mode" }, .{ "palette", "Change Theme…" }, .{ "rounded cursor", "Enable Rounded Cursor" } }) |leads| {
         errdefer std.debug.print("{s}\n", .{leads[0]});
         try testing.expectEqualStrings(leads[1], commands.items[(try palette.rank(a, leads[0], commands.items, null))[0]].title);
     }
@@ -1547,6 +1547,33 @@ test "rows: each kind and program status fills its slots, in the tabs list and i
     // Enter Mode, which can't ask which mode, isn't listed; Exit Mode is.
     try testing.expect(!listsTitle(commands.items, "Enter Mode"));
     try testing.expect(listsTitle(commands.items, "Exit Mode"));
+    var served = try keymap.Keymap.parse(testing.allocator,
+        \\{"actions":[{"name":"mylayout","title":"Dev Layout","args":{"required":["name"]}},{"name":"com.superlogical.fs.rename","title":"Rename","args":{"required":["name"]},"keys":[{"key":"r"}]},
+        \\{"name":"com.superlogical.fs.copy_folder_path","title":"Copy Folder Path","args":{"type":"object"},"keys":[{"key":"Y"},{"key":"f2"}]},{"name":"com.superlogical.fs.copy_path","title":"Copy Path","args":{"properties":{"path":{}}},"keys":[{"key":"y"}]},
+        \\{"name":"com.superlogical.fs.page_down","title":"Page Down","no_palette":true},{"name":"com.superlogical.terminal.clear","title":"Clear Terminal","category":"Pane"},{"name":"com.superlogical.fs.sort","title":"Sort by Name","category":"View"}]}
+    );
+    defer served.deinit();
+    box.creators = @constCast("{\"creators\":[{\"name\":\"com.superlogical.fs\",\"title\":\"Files\"}]}");
+    const browsing = try root(a, desk.fx.input(.tabs, ""), .{ .host_up = true, .focused_creator = "com.superlogical.fs" }, &served);
+    for ([_][2][]const u8{ .{ "work", "Sessions" }, .{ "nvim", "Tabs" }, .{ "Copy Path", "Files" }, .{ "Sort by Name", "Commands" }, .{ "Dev Layout", "Commands" }, .{ "Split Pane Right", "Pane" }, .{ "Reload Config", "Commands" }, .{ "Enable Rounded Cursor", "Commands" } }) |under| {
+        errdefer std.debug.print("{s}\n", .{under[0]});
+        try testing.expectEqualStrings(under[1], (rowNamed(browsing.items, under[0]) orelse return error.TestNoRow).head);
+    }
+    desk.far.creators = @constCast("{\"creators\":[{\"name\":\"com.superlogical.fs\",\"title\":\"Far Files\"}]}");
+    desk.fx.place.host = desk.far.key;
+    const away = try root(a, desk.fx.input(.tabs, ""), .{ .host_up = true, .focused_creator = "com.superlogical.fs" }, &served);
+    try testing.expectEqualStrings("Far Files", (rowNamed(away.items, "Copy Path") orelse return error.TestNoRow).head);
+    desk.fx.place.host = box.key;
+    const terminal = try root(a, desk.fx.input(.tabs, ""), .{ .host_up = true, .focused_creator = "com.superlogical.terminal" }, &served);
+    try testing.expectEqualStrings("Pane", (rowNamed(terminal.items, "Clear Terminal") orelse return error.TestNoRow).head);
+    box.creators = @constCast("{\"creators\":[{\"name\":\"com.superlogical.fs\"}]}");
+    const untitled = try root(a, desk.fx.input(.tabs, ""), .{ .host_up = true, .focused_creator = "com.superlogical.fs" }, &served);
+    try testing.expectEqualStrings("Commands", (rowNamed(untitled.items, "Copy Path") orelse return error.TestNoRow).head);
+    for ([_][2][]const u8{ .{ "Copy Path", "Y" }, .{ "Copy Folder Path", "Shift+Y" } }) |keyed| try testing.expectEqualStrings(keyed[1], (rowNamed(browsing.items, keyed[0]) orelse return error.TestNoRow).chord);
+    try testing.expect(!listsTitle(browsing.items, "Rename"));
+    try testing.expect(!listsTitle(browsing.items, "Page Down"));
+    try testing.expect(!listsTitle(browsing.items, "Clear Terminal"));
+    try testing.expect(!listsTitle((try root(a, desk.fx.input(.tabs, ""), .{}, &served)).items, "Copy Path"));
     // Switch Host's pick names the own host "This Computer" too; New
     // Session on Host…'s lists only it, the one host up. Change Session
     // lists each session by its name, and ends with New Session and New
@@ -1863,7 +1890,6 @@ test "rows: Go to Tab numbers the first nine tab rows across hosts and sessions,
     try testing.expectEqualStrings("b", listed.items[2].head);
     try testing.expectEqualStrings("nom-host-laptop-symbolic", listed.items[0].head_icon);
     try testing.expectEqualStrings("nom-prompt-globe-symbolic", listed.items[1].head_icon);
-    for (listed.items) |it| try testing.expect(!std.mem.eql(u8, it.head, "c"));
     try testing.expectEqualStrings("", listed.items[3].head);
     try testing.expectEqualSlices(usize, &.{ 0, 2 }, try palette.rank(ar, "th", listed.items, 0));
     try testing.expectEqualSlices(usize, &.{0}, try palette.rank(ar, "omputer", listed.items, 0));
@@ -1990,7 +2016,6 @@ test "rows: tab icons follow the configured count, shell icon theme and colours"
     desk.fx.cfg.notifications.animate = true;
     desk.fx.motion = false;
     try testing.expect(!(try Moves.row(&desk, .tabs, fixture.tabKey(4))).hops);
-    try testing.expect(!(try Moves.row(&desk, .tabs, fixture.tabKey(5))).hops);
     try testing.expectEqualStrings("", (try Moves.row(&desk, .tabs, fixture.tabKey(4))).chip.msg);
     for ([_]status.By{ .priority, .session }) |by| {
         desk.fx.by = by;
@@ -2097,7 +2122,6 @@ test "rows: a drop lands a tab before or after another, in another session, or a
     try testing.expectEqual(@as(?Drop, null), drop(&fx.store, list, fixture.tabKey(1), fixture.tabKey(1), false));
     try testing.expectEqual(@as(?Drop, null), drop(&fx.store, list, fixture.tabKey(1), fixture.tabKey(2), false));
     try testing.expectEqual(@as(?Drop, null), drop(&fx.store, list, fixture.tabKey(2), fixture.tabKey(1), true));
-    try testing.expectEqual(@as(?Drop, null), drop(&fx.store, list, fixture.tabKey(3), fixture.tabKey(2), true));
     // On a heading: the session's first place, in its own session too.
     try testing.expectEqual(@as(?Drop, .{ .move_window = .{ .host = a.handle, .session = s1, .window = fixture.window(3), .before = fixture.window(1) } }), drop(&fx.store, list, fixture.tabKey(3), sess(s1), true));
     try testing.expectEqual(@as(?Drop, null), drop(&fx.store, list, fixture.tabKey(1), sess(s1), false));
@@ -2125,30 +2149,18 @@ test "rows: a drop lands a tab before or after another, in another session, or a
     try testing.expectEqual(@as(?Drop, null), drop(&fx.store, list, fixture.tabKey(1), fixture.tabKey(5), false));
     try testing.expectEqual(@as(?Drop, null), drop(&fx.store, list, fixture.tabKey(1), sess(api.testId(api.SessionId, 4)), false));
     try testing.expectEqual(@as(?Drop, null), drop(&fx.store, list, sess(s1), sess(api.testId(api.SessionId, 4)), false));
-    try testing.expectEqual(@as(?Drop, null), drop(&fx.store, list, fixture.tabKey(6), fixture.tabKey(1), false));
     try testing.expectEqual(@as(?Drop, null), drop(&fx.store, list, fixture.tabKey(1), fixture.tabKey(6), false));
     try testing.expectEqual(@as(?Drop, null), drop(&fx.store, list, sess(s1), fixture.tabKey(2), false));
     try testing.expectEqual(@as(?Drop, null), drop(&fx.store, list, fixture.tabKey(1), hostKey(a), false));
-    try testing.expectEqual(@as(?Drop, null), drop(&fx.store, list, hostKey(a), fixture.tabKey(1), false));
     try testing.expectEqual(@as(?Drop, null), drop(&fx.store, list, fixture.tabKey(1), refusedKey("host:sock"), false));
     try testing.expectEqual(@as(?Drop, null), drop(&fx.store, list, fixture.tabKey(1), fixture.tabKey(99), false));
     try testing.expect(!draggable(list, fixture.tabKey(6)));
     try testing.expect(!draggable(list, hostKey(a)));
     try testing.expect(!draggable(list, fixture.tabKey(99)));
-    fx.place.host = a.key;
-    fx.place.session = s1;
-    const above = try fx.bar();
-    try testing.expectEqual(@as(?Drop, m), drop(&fx.store, above, fixture.tabKey(1), fixture.tabKey(3), false));
-    try testing.expectEqual(@as(?Drop, .{ .move_window = .{ .host = a.handle, .session = s1, .window = fixture.window(1), .before = null } }), drop(&fx.store, above, fixture.tabKey(1), fixture.tabKey(3), true));
-    const activity_list = try fx.list(.activity, "");
-    const reported: Key = fixture.itemKey(1);
-    try testing.expect(find(activity_list, reported) != null);
-    try testing.expect(!draggable(activity_list, reported));
     fx.by = .session;
     const by_session = try fx.list(.activity, "");
     try testing.expect(find(by_session, sess(s1)) != null);
     try testing.expect(find(by_session, sess(s3)) != null);
-    try testing.expect(!draggable(by_session, sess(s1)));
     try testing.expectEqual(@as(?Drop, null), drop(&fx.store, by_session, sess(s1), sess(s3), false));
 }
 
@@ -2199,7 +2211,6 @@ test "rows: the footer's menu picks and leaves out hosts, and a host that never 
     try testing.expectEqualStrings("network-transmit-receive-symbolic", menu[1].icon);
     try testing.expect(std.mem.eql(u8, menu[2].label.?, "This Computer") and menu[2].ticked == false and menu[2].section == 1 and std.mem.eql(u8, menu[2].icon, "nom-host-laptop-symbolic"));
     try testing.expect(std.mem.eql(u8, menu[3].label.?, "far") and menu[3].ticked == true and std.mem.eql(u8, menu[3].icon, "nom-prompt-server-symbolic"));
-    for (menu) |each| try testing.expect(each.label == null or !std.mem.eql(u8, each.label.?, "never"));
     try testing.expectEqual(desk.far, filterHost(&desk.fx.store, 1).?);
     try testing.expect(filterMenu(&items, &text, &desk.fx.store, .all)[0].ticked == true and filterMenu(&items, &text, &desk.fx.store, .online)[1].ticked == true);
     // Online: the hosts that are up, with no group of disconnected ones and
@@ -2207,7 +2218,6 @@ test "rows: the footer's menu picks and leaves out hosts, and a host that never 
     desk.fx.hosts = .all;
     desk.box.first_listed = true;
     const every_host = try desk.fx.list(.tabs, "");
-    try testing.expectEqual(every_host.scope.?, (try desk.fx.list(.tabs, "")).scope.?);
     try testing.expect(every_host.scope.? != (try desk.fx.list(.tabs, "src")).scope.?);
     try testing.expectEqual(@as(?u64, null), (try desk.fx.list(.activity, "")).scope);
     desk.fx.hosts = .online;

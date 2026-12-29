@@ -60,17 +60,22 @@ fn normalize(raw: anytype, style: ghostty.Style, grapheme: []const u21, colors: 
         .bg_color_palette => .palette(raw.content.color_palette.data),
         .bg_color_rgb => .rgb(.{ .r = raw.content.color_rgb.r, .g = raw.content.color_rgb.g, .b = raw.content.color_rgb.b }),
         else => style.bg_color,
-    }, colors.background), .flags = .{ .bold = flags.bold, .italic = flags.italic, .underline = flags.underline != .none, .inverse = flags.inverse, .faint = flags.faint, .strike = flags.strikethrough, .invisible = flags.invisible } };
+    }, colors.background), .underline_color = colors.color(style.underline_color, .unset), .flags = .{ .bold = flags.bold, .italic = flags.italic, .underline = switch (flags.underline) {
+        inline else => |underline| @field(model.Underline, @tagName(underline)),
+    }, .inverse = flags.inverse, .faint = flags.faint, .strike = flags.strikethrough, .invisible = flags.invisible } };
     if (cell.width != 0) {
         // A Kitty placeholder's image draws there, not its character: a
         // blank, as Ghostty's shaper makes it.
         if (raw.codepoint() == ghostty.kitty.graphics.unicode.placeholder) {
-            appendCp(&cell, ' ');
+            appendCp(&cell, ' ') catch unreachable;
         } else {
-            appendCp(&cell, if (raw.codepoint() == 0) ' ' else raw.codepoint());
-            for (grapheme) |cp| appendCp(&cell, cp);
+            appendCp(&cell, if (raw.codepoint() == 0) ' ' else raw.codepoint()) catch unreachable;
+            for (grapheme) |cp| appendCp(&cell, cp) catch {
+                if (std.mem.endsWith(u8, cell.text(), zero_width_joiner)) cell.len -= zero_width_joiner.len;
+                break;
+            };
         }
-        if (cell.len == 0) appendCp(&cell, ' ');
+        if (cell.len == 0) appendCp(&cell, ' ') catch unreachable;
     }
     return cell;
 }
@@ -79,13 +84,15 @@ fn cachedCell(cells: anytype, x: usize, colors: *const CellColors) model.Cell {
     return normalize(raw, if (raw.style_id == 0) .{} else cells.items(.style)[x], if (raw.content_tag == .codepoint_grapheme) cells.items(.grapheme)[x] else &.{}, colors);
 }
 
-fn appendCp(cell: *model.Cell, cp: u21) void {
+const zero_width_joiner = "\u{200d}";
+
+fn appendCp(cell: *model.Cell, cp: u21) error{CellFull}!void {
     var buf: [4]u8 = undefined;
     const n = std.unicode.utf8Encode(cp, &buf) catch return;
-    if (cell.len + n <= cell.bytes.len and model.safeText(buf[0..n])) {
-        @memcpy(cell.bytes[cell.len..][0..n], buf[0..n]);
-        cell.len += n;
-    }
+    if (!model.safeText(buf[0..n])) return;
+    if (cell.len + n > cell.bytes.len) return error.CellFull;
+    @memcpy(cell.bytes[cell.len..][0..n], buf[0..n]);
+    cell.len += n;
 }
 fn metadata(self: *ClientTerminal) model.Viewport {
     const screen = self.engine.screens.active;
@@ -96,13 +103,11 @@ fn metadata(self: *ClientTerminal) model.Viewport {
     const top = bar.total -| bar.len -| effective;
     const cols = self.engine.cols;
     const rows = self.engine.rows;
-    const buffer_start = top;
-    const buffer_end = buffer_start + rows;
     var v: model.Viewport = .{ .cols = @intCast(cols), .rows = @intCast(rows), .cursor_x = @intCast(screen.cursor.x), .cursor_y = @intCast(screen.cursor.y), .cursor_visible = self.engine.modes.get(.cursor_visible), .cursor_request = if (self.engine.cursor.is_default) null else .{ .shape = switch (screen.cursor.cursor_style) {
         .bar => .bar,
         .underline => .underline,
         .block, .block_hollow => .block,
-    }, .blink = self.engine.modes.get(.cursor_blinking) }, .screen_mode = if (alternate) .alternate else .primary, .buffer_start = @intCast(buffer_start), .buffer_len = @intCast(buffer_end - buffer_start), .visible_offset = @intCast(top), .effective_distance = @intCast(effective), .selection = selectionRange(self) };
+    }, .blink = self.engine.modes.get(.cursor_blinking) }, .screen_mode = if (alternate) .alternate else .primary, .visible_offset = @intCast(top), .effective_distance = @intCast(effective), .selection = selectionRange(self) };
     copyInputModes(self, &v);
     v.image_cell = .{ self.engine.width_px / cols, self.engine.height_px / rows };
     v.background_override = if (self.engine.colors.background.override) |r| rgb(r) else null;
@@ -121,7 +126,7 @@ pub const Cache = struct {
     }
 
     pub fn update(self: *Cache, owner: *ClientTerminal) !void {
-        errdefer owner.stream.handler.base.terminal.semantic_failure = true;
+        errdefer owner.stream.handler.base.semantic_failure = true;
         const next = metadata(owner);
         const colors = CellColors.capture(&owner.engine);
         const screen = owner.engine.screens.active;
@@ -134,7 +139,7 @@ pub const Cache = struct {
             const take = @min(@as(usize, chunk.end - chunk.start), next.rows - y);
             const rows = page.rows.ptr(page.memory)[chunk.start..][0..take];
             for (rows) |*row| {
-                if (row.hyperlink) targets.appendRow(page, page.getCells(row), next.buffer_start + y);
+                if (row.hyperlink) targets.appendRow(page, page.getCells(row), next.visible_offset + y);
                 y += 1;
             }
         }
@@ -258,14 +263,27 @@ pub fn copyInputModes(self: *ClientTerminal, v: *model.Viewport) void {
     v.alt_scroll = self.engine.modes.get(.mouse_alternate_scroll);
 }
 
-test "normalization retains safe whole UTF8 codepoints background intent and hyperlink bounds" {
+test "normalization retains safe whole UTF8 codepoints, the longest emoji whole and a longer one cut between its people, background intent, an underline's style and colour, and hyperlink bounds" {
     const colors: CellColors = .{ .palette = ghostty.color.default, .mask = .empty, .foreground = .{ .override = null, .default = null }, .background = .{ .override = null, .default = null } };
     var raw: ghostty.Cell = .{ .content_tag = .codepoint_grapheme, .content = .{ .codepoint = .{ .data = 'e' } } };
     const cell = normalize(raw, .{}, &(@as([32]u21, @splat(0x301))), &colors);
-    try std.testing.expectEqual(@as(u8, 31), cell.len);
+    try std.testing.expectEqual(@as(u8, 35), cell.len);
+    raw.content.codepoint.data = 0x1f9d1;
+    const kiss = [_]u21{ 0x1f3fb, 0x200d, 0x2764, 0xfe0f, 0x200d, 0x1f48b, 0x200d, 0x1f9d1, 0x1f3ff };
+    try std.testing.expectEqualStrings("\u{1f9d1}\u{1f3fb}\u{200d}\u{2764}\u{fe0f}\u{200d}\u{1f48b}\u{200d}\u{1f9d1}\u{1f3ff}", normalize(raw, .{}, &kiss, &colors).text());
+    const joined = [_]u21{ 0x200d, 0x1f9d1, 0x200d, 0x1f9d1, 0x200d, 0x1f9d1, 0x200d, 0x1f9d1, 0x200d, 0x1f9d1, 0x301 };
+    try std.testing.expectEqualStrings("\u{1f9d1}\u{200d}\u{1f9d1}\u{200d}\u{1f9d1}\u{200d}\u{1f9d1}\u{200d}\u{1f9d1}", normalize(raw, .{}, &joined, &colors).text());
+    raw.content.codepoint.data = 'e';
     try std.testing.expect(model.safeText(cell.text()));
     const filtered = normalize(raw, .{}, &.{ 0x1b, 0x85, 0x301 }, &colors);
     try std.testing.expectEqualStrings("é", filtered.text());
+    try std.testing.expectEqual(model.Underline.none, filtered.flags.underline);
+    try std.testing.expectEqual(model.Color.default, filtered.underline_color);
+    for ([_]model.Underline{ .single, .double, .curly, .dotted, .dashed }, 1..) |want, style| {
+        const underlined = normalize(raw, .{ .underline_color = .rgb(.{ .r = 1, .g = 2, .b = 3 }), .flags = .{ .underline = @fromBackingInt(@intCast(style)) } }, &.{}, &colors);
+        try std.testing.expectEqual(want, underlined.flags.underline);
+        try std.testing.expectEqual(model.Color{ .rgb = 0x010203 }, underlined.underline_color);
+    }
     raw = .{ .content_tag = .bg_color_palette, .content = .{ .color_palette = .{ .data = 3 } } };
     const background = normalize(raw, .{}, &.{}, &colors);
     try std.testing.expectEqualStrings(" ", background.text());

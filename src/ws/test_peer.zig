@@ -134,11 +134,6 @@ pub fn unmaskClientFrames(allocator: std.mem.Allocator, written: []const u8, opc
             if (i + 4 > written.len) return error.TruncatedFrame;
             length = (@as(usize, written[i + 2]) << 8) | written[i + 3];
             header = 4;
-        } else if (length == 127) {
-            if (i + 10 > written.len) return error.TruncatedFrame;
-            length = 0;
-            for (written[i + 2 ..][0..8]) |byte| length = (length << 8) | byte;
-            header = 10;
         }
         if (i + header + 4 + length > written.len) return error.TruncatedFrame;
         const mask = written[i + header ..][0..4];

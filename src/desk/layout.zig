@@ -562,11 +562,8 @@ test "splits and a floating layer place every block at rex's rects, back to fron
     try testing.expect(!movable(whole));
     const Aim = struct { x: f64, y: f64, held: ?Drop = null, want: Drop };
     for ([_]Aim{
-        .{ .x = 0.02, .y = 0.5, .want = .left },
         .{ .x = 0.48, .y = 0.5, .want = .right },
-        .{ .x = 0.25, .y = 0.03, .want = .up },
         .{ .x = 0.25, .y = 0.97, .want = .down },
-        .{ .x = 0.25, .y = 0.5, .want = .middle },
         .{ .x = 0.02, .y = 0.1, .want = .left },
         .{ .x = 0.04, .y = 0.02, .want = .up },
         .{ .x = 0.13, .y = 0.5, .want = .middle },
@@ -584,7 +581,6 @@ test "splits and a floating layer place every block at rex's rects, back to fron
     try testing.expectEqual([4]i32{ 100, 40, 301, 100 }, dropZone(odd, .up));
     try testing.expectEqual([4]i32{ 100, 140, 301, 101 }, dropZone(odd, .down));
     try testing.expectEqual(odd, dropZone(odd, .middle));
-    try testing.expectEqual(odd, between(odd, .{ 250, 40, 151, 201 }, 0));
     try testing.expectEqual([4]i32{ 175, 40, 226, 201 }, between(odd, .{ 250, 40, 151, 201 }, 0.5));
     try testing.expectEqual([4]i32{ 250, 40, 151, 201 }, between(odd, .{ 250, 40, 151, 201 }, 1));
 

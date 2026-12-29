@@ -5,6 +5,8 @@ pub const quads = struct {
     pub const PositionedGlyph = struct { entry: atlas.Entry, x_advance: i32 = 0, y_advance: i32 = 0, x_offset: i32 = 0, y_offset: i32 = 0, cell: u16 = 0 };
 };
 const c = @import("font_c");
+const nerd_font = @import("nerd_font");
+const uucode = @import("uucode");
 const gui_config = @import("../desk/config.zig");
 
 pub const Changes = struct {
@@ -31,7 +33,7 @@ pub fn scaledPixels(base: u16, display_scale: f32) u16 {
     return @intFromFloat(std.math.clamp(px, 1, 1024));
 }
 
-pub fn atlasWidth(px: u16) u16 {
+fn atlasWidth(px: u16) u16 {
     return @intCast(@max(@as(u32, px) * 2, 1024));
 }
 
@@ -58,14 +60,14 @@ const Handle = struct { face: c.FT_Face, hb: *c.hb_font_t, synth_bold: bool, syn
 const Face = struct {
     lib: c.FT_Library,
     handles: [4]Handle,
-    cell_w: u16,
-    cell_h: u16,
-    font_h: u16,
-    ascent: u16,
+    grid: nerd_font.Metrics = undefined,
     pixels: u16,
     smoothing: bool,
-    const Source = union(enum) { terminal, fallback, system: *c.FcPattern };
-    pub const Error = error{ NoFontconfig, NoMonospaceFace, NotInstalled, ColourFont, FreetypeInit, FaceLoad, SizeSet, Shape, GlyphLoad, OutOfMemory };
+    in_color: bool,
+    chosen: bool,
+    const load_in_color: c.FT_Int32 = c.FT_LOAD_COLOR | c.FT_LOAD_NO_SVG;
+    const Source = union(enum) { terminal, fallback, bundled: []const u8, system: *c.FcPattern };
+    pub const Error = error{ NoFontconfig, NoMonospaceFace, NotInstalled, FreetypeInit, FaceLoad, SizeSet, Shape, GlyphLoad, OutOfMemory };
     fn handle(self: *Face, v: Variant) *Handle {
         return &self.handles[@backingInt(v)];
     }
@@ -93,7 +95,7 @@ const Face = struct {
             var spacing: c_int = 0;
             if (c.FcPatternGetInteger(found, c.FC_SPACING, 0, &spacing) != c.FcResultMatch or
                 (spacing != c.FC_MONO and spacing != c.FC_CHARCELL)) return error.NoMonospaceFace;
-        } else if (is(found, c.FC_COLOR)) return error.ColourFont;
+        }
         if (!std.ascii.eqlIgnoreCase(family, "monospace")) {
             var matched_family: [*c]c.FcChar8 = null;
             var family_index: c_int = 0;
@@ -152,7 +154,7 @@ const Face = struct {
             var idx: c_int = 0;
             const dropped = pattern == null and (bold or italic) and !(wants.bold or wants.italic);
             var asked: Synth = .{};
-            const path = if (pattern) |pat| blk: {
+            const path = if (source == .bundled) "" else if (pattern) |pat| blk: {
                 var file: [*c]c.FcChar8 = null;
                 if (c.FcPatternGetString(pat, c.FC_FILE, 0, &file) != c.FcResultMatch) return error.FaceLoad;
                 _ = c.FcPatternGetInteger(pat, c.FC_INDEX, 0, &idx);
@@ -164,9 +166,11 @@ const Face = struct {
                 break :blk try match(&pathbuf, &idx, family_z[0..family.len :0], wants.bold, wants.italic, if (i == 0) changes.style else null, source == .terminal, &asked);
             };
             var ft: c.FT_Face = null;
-            if ((pattern != null and i > 0) or dropped) {
+            if (((pattern != null or source == .bundled) and i > 0) or dropped) {
                 ft = hs[0].face;
                 if (c.FT_Reference_Face(ft) != 0) return error.FaceLoad;
+            } else if (source == .bundled) {
+                if (c.FT_New_Memory_Face(lib, source.bundled.ptr, @intCast(source.bundled.len), 0, &ft) != 0) return error.FaceLoad;
             } else if (c.FT_New_Face(lib, @ptrCast(path.ptr), idx, &ft) != 0) return error.FaceLoad;
             const drawn = drawnSynth(changes, asked.bold, asked.italic);
             if (source == .terminal and !isMonospaced(ft)) {
@@ -176,7 +180,7 @@ const Face = struct {
             if (i == 0) {
                 if (changes.weight) |weight| setRegularWeight(ft, weight, lib);
             }
-            if (c.FT_Set_Pixel_Sizes(ft, 0, px) != 0) {
+            if (c.FT_Set_Pixel_Sizes(ft, 0, px) != 0 and (source == .terminal or ft.*.num_fixed_sizes <= 0 or c.FT_Select_Size(ft, @intCast(strikeFor(ft.*.available_sizes[0..@intCast(ft.*.num_fixed_sizes)], px))) != 0)) {
                 _ = c.FT_Done_Face(ft);
                 return error.SizeSet;
             }
@@ -187,13 +191,45 @@ const Face = struct {
             hs[i] = .{ .face = ft, .hb = hb, .synth_bold = drawn.bold, .synth_italic = drawn.italic };
             made += 1;
         }
+        const face: Face = .{ .lib = lib, .handles = hs, .pixels = px, .smoothing = changes.smoothing, .in_color = hs[0].face.*.face_flags & c.FT_FACE_FLAG_COLOR != 0, .chosen = (source == .terminal or source == .fallback) and !std.ascii.eqlIgnoreCase(family, "monospace") };
+        return if (source == .terminal) face.measured(changes) else face;
+    }
+    fn strikeFor(strikes: []const c.FT_Bitmap_Size, px: u16) usize {
+        var best: usize = 0;
+        for (strikes, 0..) |strike, i| {
+            const big_enough = strike.height >= px;
+            const best_is = strikes[best].height >= px;
+            if (if (big_enough and best_is) strike.height < strikes[best].height else big_enough or (!best_is and strike.height > strikes[best].height)) best = i;
+        }
+        return best;
+    }
+    fn measured(self: Face, changes: Changes) Error!Face {
+        const hs = self.handles;
         const m = hs[0].face.*.size.*.metrics;
         if (c.FT_Load_Char(hs[0].face, 'M', c.FT_LOAD_DEFAULT) != 0) return error.GlyphLoad;
+        const face_width = @as(f64, @floatFromInt(hs[0].face.*.glyph.*.linearHoriAdvance)) / 65536;
         const w = @max(@as(i64, @intCast((hs[0].face.*.glyph.*.advance.x + 63) >> 6)), 1);
         const h = @max(@as(i64, @intCast((m.height + 63) >> 6)), 1);
         const asc: i64 = @intCast((m.ascender + 63) >> 6);
         const adjusted = appliedCellMetrics(@intCast(w), @intCast(h), @intCast(std.math.clamp(asc, 1, h)), changes);
-        return .{ .lib = lib, .handles = hs, .cell_w = adjusted.cell_w, .cell_h = adjusted.cell_h, .font_h = adjusted.font_h, .ascent = adjusted.ascent, .pixels = px, .smoothing = changes.smoothing };
+        const underline: f32 = @as(f32, @floatFromInt(c.FT_MulFix(hs[0].face.*.underline_thickness, m.y_scale))) / 64;
+        const stem: f32 = @as(f32, @floatFromInt(c.FT_MulFix(hs[0].face.*.underline_position, m.y_scale))) / 64;
+        const x_height: f32 = if (c.FT_Load_Char(hs[0].face, 'x', c.FT_LOAD_DEFAULT) == 0) @as(f32, @floatFromInt(hs[0].face.*.glyph.*.metrics.horiBearingY)) / 64 else 0;
+        const cap_height: f64 = if (c.FT_Load_Char(hs[0].face, 'H', c.FT_LOAD_DEFAULT) == 0) @as(f64, @floatFromInt(hs[0].face.*.glyph.*.metrics.horiBearingY)) / 64 else 0.75 * @as(f64, @floatFromInt(asc));
+        var grid = std.mem.zeroes(nerd_font.Metrics);
+        grid.cell_width = adjusted.cell_w;
+        grid.cell_height = adjusted.cell_h;
+        grid.cell_baseline = adjusted.cell_h - adjusted.ascent;
+        grid.face_width = @max(1, face_width);
+        grid.face_height = @floatFromInt(h);
+        grid.face_y = @floatFromInt(@as(i64, grid.cell_baseline) - (h - std.math.clamp(asc, 1, h)));
+        grid.icon_height = grid.face_height;
+        grid.icon_height_single = (2 * cap_height + grid.face_height) / 3;
+        grid.underline_thickness = lineWeight(underline, x_height);
+        grid.underline_position = underlineTop(adjusted.ascent, stem, underline, x_height);
+        var face = self;
+        face.grid = grid;
+        return face;
     }
     pub fn deinit(self: *Face) void {
         for (&self.handles) |*h| {
@@ -230,11 +266,39 @@ const Face = struct {
     fn hasCodepoint(self: *const Face, v: Variant, cp: u21) bool {
         return c.FT_Get_Char_Index(self.handles[@backingInt(v)].face, cp) != 0;
     }
-    fn renderGlyph(self: *Face, alloc: std.mem.Allocator, v: Variant, id: u32) Error!Glyph {
+    fn sheetOf(self: *Face, v: Variant, id: u32) ?atlas.Sheet {
+        if (!self.in_color) return .coverage;
+        const ft = self.handle(v).face;
+        const undecoded: c.FT_Int32 = if (ft.*.face_flags & c.FT_FACE_FLAG_SCALABLE == 0) c.FT_LOAD_BITMAP_METRICS_ONLY else 0;
+        if (c.FT_Load_Glyph(ft, id, load_in_color | undecoded) != 0 or c.FT_Render_Glyph(ft.*.glyph, c.FT_RENDER_MODE_NORMAL) != 0 or ft.*.glyph.*.bitmap.width == 0) return null;
+        return if (ft.*.glyph.*.bitmap.pixel_mode == c.FT_PIXEL_MODE_BGRA) .color else .coverage;
+    }
+    fn drawsCluster(self: *Face, alloc: std.mem.Allocator, text: []const u8, v: Variant) Error!?atlas.Sheet {
+        if (!coversCluster(self, text, v)) return null;
+        if (!self.in_color) return .coverage;
+        var shaped = try self.shape(alloc, text, v);
+        defer shaped.deinit(alloc);
+        return if (shaped.glyphs.len == 0) null else self.sheetOf(v, shaped.glyphs[0].glyph_id);
+    }
+    fn renderColored(alloc: std.mem.Allocator, h: *Handle, id: u32, fitting: Fitting) Error!Glyph {
+        const slot = h.face.*.glyph;
+        const blank: Glyph = .{ .w = 0, .h = 0, .left = 0, .top = 0, .pixels = &.{} };
+        if (c.FT_Load_Glyph(h.face, id, load_in_color) != 0 or c.FT_Render_Glyph(slot, c.FT_RENDER_MODE_NORMAL) != 0) return blank;
+        const bitmap = slot.*.bitmap;
+        const at = fitting.place(.{ .x = @floatFromInt(slot.*.bitmap_left), .y = @floatFromInt(slot.*.bitmap_top - @as(c_int, @intCast(bitmap.rows))), .width = @floatFromInt(bitmap.width), .height = @floatFromInt(bitmap.rows) });
+        const left = @round(at.x);
+        const top = @round(at.y + at.height);
+        const w: u16 = @intFromFloat(@max(1, @round(at.x + at.width) - left));
+        const rows: u16 = @intFromFloat(@max(1, top - @round(at.y)));
+        return .{ .w = w, .h = rows, .left = @intFromFloat(left), .top = @intFromFloat(top), .pixels = try resample(alloc, bitmap, w, rows) };
+    }
+    fn renderGlyph(self: *Face, alloc: std.mem.Allocator, v: Variant, id: u32, sheet: atlas.Sheet, fitting: ?Fitting) Error!Glyph {
         const h = self.handle(v);
-        const load: c.FT_Int32 = if (self.smoothing) c.FT_LOAD_DEFAULT else c.FT_LOAD_TARGET_MONO;
-        if (c.FT_Load_Glyph(h.face, id, load) != 0) return error.GlyphLoad;
+        if (sheet == .color) return renderColored(alloc, h, id, fitting.?);
+        const target: c.FT_Int32 = if (self.smoothing) c.FT_LOAD_DEFAULT else c.FT_LOAD_TARGET_MONO;
+        if (c.FT_Load_Glyph(h.face, id, if (fitting == null) target else target | @as(c.FT_Int32, c.FT_LOAD_NO_HINTING)) != 0) return error.GlyphLoad;
         if (h.synth_bold) c.FT_GlyphSlot_Embolden(h.face.*.glyph);
+        if (fitting) |fit| if (h.face.*.glyph.*.format == c.FT_GLYPH_FORMAT_OUTLINE) fit.outline(&h.face.*.glyph.*.outline);
         if (h.synth_italic) c.FT_GlyphSlot_Oblique(h.face.*.glyph);
         const mode: c.FT_Render_Mode = if (self.smoothing) c.FT_RENDER_MODE_NORMAL else c.FT_RENDER_MODE_MONO;
         if (c.FT_Render_Glyph(h.face.*.glyph, mode) != 0) return error.GlyphLoad;
@@ -257,11 +321,83 @@ const Face = struct {
     }
 };
 
-fn clusterFace(faces: anytype, text: []const u8, variant: Variant) ?u32 {
-    for (faces, 0..) |*face, face_id| {
-        if (coversCluster(face, text, variant)) return @intCast(face_id);
+const emoji_constraint: nerd_font.Constraint = .{ .size = .cover, .align_horizontal = .center, .align_vertical = .center, .pad_left = 0.025, .pad_right = 0.025 };
+
+const Fitting = struct {
+    constraint: nerd_font.Constraint,
+    cells: u2,
+    grid: *const nerd_font.Metrics,
+
+    fn place(self: Fitting, natural: nerd_font.Size) nerd_font.Size {
+        const baseline: f64 = @floatFromInt(self.grid.cell_baseline);
+        var at = natural;
+        at.y += baseline;
+        at = self.constraint.constrain(at, self.grid.*, self.cells);
+        const beside = @as(f64, @floatFromInt(self.grid.cell_width)) - self.grid.face_width;
+        if (self.constraint.size != .stretch and beside > 0) at.x += @round(beside / 2);
+        at.y -= baseline;
+        return at;
     }
-    return null;
+
+    fn outline(self: Fitting, points: *c.FT_Outline) void {
+        var box: c.FT_BBox = undefined;
+        if (c.FT_Outline_Get_BBox(points, &box) != 0) return;
+        if (box.xMax - box.xMin < 16 or box.yMax - box.yMin < 16) return;
+        const natural: nerd_font.Size = .{ .x = pixels(box.xMin), .y = pixels(box.yMin), .width = pixels(box.xMax - box.xMin), .height = pixels(box.yMax - box.yMin) };
+        const to = self.place(natural);
+        c.FT_Outline_Translate(points, -box.xMin, -box.yMin);
+        c.FT_Outline_Transform(points, &.{ .xx = fixed(to.width / natural.width), .xy = 0, .yx = 0, .yy = fixed(to.height / natural.height) });
+        c.FT_Outline_Translate(points, @intFromFloat(@round(to.x * 64)), @intFromFloat(@round(to.y * 64)));
+    }
+
+    fn pixels(value: c.FT_Pos) f64 {
+        return @as(f64, @floatFromInt(value)) / 64;
+    }
+
+    fn fixed(value: f64) c.FT_Fixed {
+        return @intFromFloat(@round(value * 65536));
+    }
+};
+
+pub fn firstCodepoint(text: []const u8) u21 {
+    if (text.len == 0) return 0;
+    const length = std.unicode.utf8ByteSequenceLength(text[0]) catch return text[0];
+    if (length > text.len) return text[0];
+    return std.unicode.utf8Decode(text[0..length]) catch text[0];
+}
+
+const text_selector = 0xfe0e;
+const emoji_selector = 0xfe0f;
+const Presentation = struct { sheet: atlas.Sheet, asked: bool };
+
+fn presentation(text: []const u8) Presentation {
+    var it = (std.unicode.Utf8View.init(text) catch return .{ .sheet = .coverage, .asked = false }).iterator();
+    const first = it.nextCodepoint() orelse 0;
+    const second = it.nextCodepoint() orelse 0;
+    const asked = second == text_selector or second == emoji_selector;
+    const toned_or_joined = (second >= 0x1f3fb and second <= 0x1f3ff) or (second == 0x200d and (uucode.get(.grapheme_break_no_control, first) == .extended_pictographic or uucode.get(.grapheme_break_no_control, first) == .emoji_modifier_base));
+    const in_color = if (asked) second == emoji_selector else toned_or_joined or uucode.get(.is_emoji_presentation, first);
+    return .{ .sheet = if (in_color) .color else .coverage, .asked = asked };
+}
+
+fn resample(alloc: std.mem.Allocator, bitmap: c.FT_Bitmap, w: u16, h: u16) ![]u8 {
+    const out = try alloc.alloc(u8, @as(usize, w) * h * 4);
+    const across = @as(f32, @floatFromInt(bitmap.width)) / @as(f32, @floatFromInt(w));
+    const down = @as(f32, @floatFromInt(bitmap.rows)) / @as(f32, @floatFromInt(h));
+    for (0..h) |y| for (0..w) |x| {
+        const top = @as(f32, @floatFromInt(y)) * down;
+        const left = @as(f32, @floatFromInt(x)) * across;
+        var sum: @Vector(4, f32) = @splat(0);
+        for (@intFromFloat(top)..@min(bitmap.rows, @as(usize, @intFromFloat(@ceil(top + down))))) |sy| for (@intFromFloat(left)..@min(bitmap.width, @as(usize, @intFromFloat(@ceil(left + across))))) |sx| {
+            const row: f32 = @floatFromInt(sy);
+            const col: f32 = @floatFromInt(sx);
+            const share = (@min(row + 1, top + down) - @max(row, top)) * (@min(col + 1, left + across) - @max(col, left));
+            const bgra: [4]u8 = bitmap.buffer[sy * @abs(bitmap.pitch) + sx * 4 ..][0..4].*;
+            sum += @as(@Vector(4, f32), @floatFromInt(@as(@Vector(4, u8), bgra))) * @as(@Vector(4, f32), @splat(share));
+        };
+        for ([_]f32{ sum[2], sum[1], sum[0], sum[3] }, out[(y * w + x) * 4 ..][0..4]) |total, *channel| channel.* = @intFromFloat(@round(total / (across * down)));
+    };
+    return out;
 }
 
 fn addCellText(b: ?*c.hb_buffer_t, text: []const u8, cluster: c_uint) void {
@@ -283,7 +419,7 @@ fn addCellText(b: ?*c.hb_buffer_t, text: []const u8, cluster: c_uint) void {
 fn coversCluster(face: anytype, text: []const u8, variant: Variant) bool {
     var it = (std.unicode.Utf8View.init(text) catch return false).iterator();
     while (it.nextCodepoint()) |cp| {
-        if (cp == 0x200d or cp == 0xfe0e or cp == 0xfe0f) continue;
+        if (cp == 0x200d or cp == text_selector or cp == emoji_selector) continue;
         if (!face.hasCodepoint(variant, cp)) return false;
     }
     return true;
@@ -387,6 +523,17 @@ fn appliedCellMetrics(cell_w: u16, cell_h: u16, ascent: u16, changes: Changes) s
     return .{ .cell_w = width, .cell_h = height, .ascent = baseline, .font_h = font_h };
 }
 
+fn lineWeight(underline: f32, x_height: f32) u16 {
+    return @intFromFloat(@max(1, @ceil(if (underline > 0) underline else 0.15 * x_height)));
+}
+
+fn underlineTop(ascent: u16, stem: f32, underline: f32, x_height: f32) u16 {
+    const below = if (underline <= 0 and stem == 0) 0.15 * x_height else -stem - @max(underline, 0) / 2;
+    return @intFromFloat(@max(0, @round(@as(f32, @floatFromInt(ascent)) + below)));
+}
+
+const bundled_fonts = [_][]const u8{ @embedFile("symbols_nerd_font"), @embedFile("noto_color_emoji"), @embedFile("noto_emoji") };
+
 pub const FontSet = struct {
     const primary_face_id: u32 = 0;
     faces: []Face,
@@ -413,7 +560,7 @@ pub const FontSet = struct {
             names[copied] = try alloc.dupeSentinel(u8, family, 0);
             copied += 1;
         }
-        var faces: std.ArrayList(Face) = try .initCapacity(alloc, families.len);
+        var faces: std.ArrayList(Face) = try .initCapacity(alloc, families.len + bundled_fonts.len);
         errdefer {
             for (faces.items) |*loaded_face| loaded_face.deinit();
             faces.deinit(alloc);
@@ -425,6 +572,7 @@ pub const FontSet = struct {
                 continue;
             });
         }
+        for (bundled_fonts) |bytes| faces.appendAssumeCapacity(try Face.openMatched(px, "monospace", .{ .bundled = bytes }, owned));
         return .{ .faces = try faces.toOwnedSlice(alloc), .families = names, .alloc = alloc, .changes = owned };
     }
 
@@ -480,19 +628,33 @@ pub const FontSet = struct {
     }
 
     fn faceForCluster(self: *FontSet, text: []const u8, variant: Variant) Face.Error!u32 {
-        if (clusterFace(self.faces, text, variant)) |id| return id;
+        const wanted = presentation(text);
+        if (wanted.sheet == .coverage and !wanted.asked and coversCluster(self.primary(), text, variant)) return primary_face_id;
+        const last_resort = self.faces.len - 1;
+        var drawable: ?u32 = null;
+        for (self.faces, 0..) |*loaded, id| {
+            if (id == last_resort) if (try self.systemFace(text, variant, wanted.sheet)) |found| return found;
+            const drawn = try loaded.drawsCluster(self.alloc, text, variant) orelse continue;
+            if (drawn == wanted.sheet or (!wanted.asked and loaded.chosen and !loaded.in_color)) return @intCast(id);
+            drawable = drawable orelse @intCast(id);
+        }
+        return drawable orelse try self.systemFace(text, variant, null) orelse primary_face_id;
+    }
+
+    fn systemFace(self: *FontSet, text: []const u8, variant: Variant, only: ?atlas.Sheet) Face.Error!?u32 {
         try self.discover();
         const patterns = self.system_patterns.?;
         for (self.system_faces, 0..) |*slot, i| {
             const pat = patterns.*.fonts[i].?;
-            if (!is(pat, c.FC_SCALABLE) or is(pat, c.FC_COLOR)) continue;
+            if (!is(pat, c.FC_COLOR) and (only == .color or !is(pat, c.FC_SCALABLE))) continue;
             var charset: ?*c.FcCharSet = null;
             if (c.FcPatternGetCharSet(pat, c.FC_CHARSET, 0, &charset) != c.FcResultMatch) continue;
             if (!coversCluster(&Coverage{ .charset = charset.? }, text, variant)) continue;
             if (slot.* == null) slot.* = Face.openMatched(self.primary().pixels, "monospace", .{ .system = pat }, self.changes) catch continue;
-            if (coversCluster(&slot.*.?, text, variant)) return @intCast(self.faces.len + i);
+            const drawn = try slot.*.?.drawsCluster(self.alloc, text, variant) orelse continue;
+            if (drawn == only orelse drawn) return @intCast(self.faces.len + i);
         }
-        return primary_face_id;
+        return null;
     }
 };
 
@@ -578,7 +740,7 @@ pub const Cache = struct {
 pub const GlyphCache = struct {
     alloc: std.mem.Allocator,
     fonts: *Held,
-    glyph_atlas: *atlas.Atlas,
+    atlases: Atlases,
     runs: std.StringHashMapUnmanaged([]quads.PositionedGlyph) = .empty,
     shaped_runs: std.StringHashMapUnmanaged([]quads.PositionedGlyph) = .empty,
     shaped_bytes: usize = 0,
@@ -587,6 +749,17 @@ pub const GlyphCache = struct {
     const max_runs: u32 = 8192;
     pub const max_shaped_bytes: usize = 2 * 1024 * 1024;
     pub const max_run_key: usize = 256;
+    const Atlases = std.enums.EnumArray(atlas.Sheet, atlas.Atlas);
+
+    pub fn init(alloc: std.mem.Allocator, fonts: *Held) !GlyphCache {
+        return .{ .alloc = alloc, .fonts = fonts, .atlases = try emptyAtlases(alloc, fonts.set.primary().pixels) };
+    }
+
+    fn emptyAtlases(alloc: std.mem.Allocator, px: u16) !Atlases {
+        var coverage: atlas.Atlas = try .init(alloc, .coverage, atlasWidth(px), 256);
+        errdefer coverage.deinit(alloc);
+        return .init(.{ .coverage = coverage, .color = try .init(alloc, .color, atlasWidth(px), 1) });
+    }
 
     pub fn clearShapedRuns(self: *GlyphCache) void {
         var it = self.shaped_runs.iterator();
@@ -612,15 +785,11 @@ pub const GlyphCache = struct {
         self.clearRuns();
         self.runs.deinit(self.alloc);
         self.shaped_runs.deinit(self.alloc);
+        for (&self.atlases.values) |*sheet| sheet.deinit(self.alloc);
     }
     pub fn reset(self: *GlyphCache) void {
         self.clearRuns();
-        self.glyph_atlas.entries.clearRetainingCapacity();
-        @memset(self.glyph_atlas.pixels, 0);
-        self.glyph_atlas.shelf_x = 0;
-        self.glyph_atlas.shelf_y = 0;
-        self.glyph_atlas.shelf_h = 0;
-        self.glyph_atlas.dirty = true;
+        for (&self.atlases.values) |*sheet| sheet.clear();
     }
     pub fn setPixelSize(self: *GlyphCache, px: u16) !void {
         if (self.fonts.set.primary().pixels == px) return;
@@ -628,34 +797,34 @@ pub const GlyphCache = struct {
     }
 
     fn replaceFonts(self: *GlyphCache, px: u16) !void {
-        var next_atlas = try atlas.Atlas.init(self.alloc, atlasWidth(px), 256);
-        errdefer next_atlas.deinit(self.alloc);
+        var next = try emptyAtlases(self.alloc, px);
+        errdefer for (&next.values) |*sheet| sheet.deinit(self.alloc);
         try self.fonts.resize(px);
-        next_atlas.dirty = true;
         self.deinit();
-        self.glyph_atlas.deinit(self.alloc);
-        self.glyph_atlas.* = next_atlas;
-        self.runs = .empty;
-        self.shaped_runs = .empty;
+        self.* = .{ .alloc = self.alloc, .fonts = self.fonts, .atlases = next };
     }
 
-    fn clusterKey(text: []const u8, variant: Variant, buf: *[max_run_key]u8) ![]u8 {
+    fn clusterKey(text: []const u8, variant: Variant, cells: u2, buf: *[max_run_key]u8) ![]u8 {
         if (text.len + 1 > buf.len) return error.ClusterTooLong;
-        buf[0] = @backingInt(variant);
+        buf[0] = @as(u8, cells) << 2 | @backingInt(variant);
         @memcpy(buf[1 .. text.len + 1], text);
         return buf[0 .. text.len + 1];
     }
-    fn atlasEntry(self: *GlyphCache, selected: *Face, face_id: u32, variant: Variant, glyph_id: u32) !atlas.Entry {
-        const glyph_key: atlas.Key = .{ .face_id = face_id, .variant = variant, .glyph_id = glyph_id };
-        if (self.glyph_atlas.get(glyph_key)) |entry| return entry;
-        var bitmap = try selected.renderGlyph(self.alloc, variant, glyph_id);
+    fn atlasEntry(self: *GlyphCache, selected: *Face, face_id: u32, variant: Variant, glyph_id: u32, text: []const u8, cells: u2) !atlas.Entry {
+        const first = firstCodepoint(text);
+        const in_color = selected.sheetOf(variant, glyph_id) == .color;
+        const constraint = if (in_color) emoji_constraint else nerd_font.getConstraint(first) orelse if (nerd_font.isSymbol(first)) nerd_font.Constraint{ .size = .fit } else null;
+        const glyph_key: atlas.Key = .{ .face_id = face_id, .variant = variant, .glyph_id = glyph_id, .cells = if (constraint == null) 0 else cells };
+        const sheet = self.atlases.getPtr(if (in_color) .color else .coverage);
+        if (sheet.get(glyph_key)) |entry| return entry;
+        var bitmap = try selected.renderGlyph(self.alloc, variant, glyph_id, sheet.sheet, if (constraint) |found| .{ .constraint = found, .cells = cells, .grid = &self.fonts.set.primary().grid } else null);
         defer bitmap.deinit(self.alloc);
-        return self.glyph_atlas.put(self.alloc, glyph_key, bitmap.w, bitmap.h, bitmap.left, bitmap.top, bitmap.pixels);
+        return sheet.put(self.alloc, glyph_key, bitmap.w, bitmap.h, bitmap.left, bitmap.top, bitmap.pixels);
     }
-    pub fn prepare(self: *GlyphCache, text: []const u8, variant: Variant) !void {
+    pub fn prepare(self: *GlyphCache, text: []const u8, variant: Variant, cells: u2) !void {
         if (text.len == 1 and text[0] < 128 and self.ascii[@backingInt(variant)][text[0]] != null) return;
         var lookup_buf: [max_run_key]u8 = undefined;
-        const lookup = try clusterKey(text, variant, &lookup_buf);
+        const lookup = try clusterKey(text, variant, cells, &lookup_buf);
         if (self.runs.contains(lookup)) return;
         if (self.runs.count() >= max_runs) return error.CacheFull;
         const face_id = try self.fonts.set.faceForCluster(text, variant);
@@ -665,7 +834,7 @@ pub const GlyphCache = struct {
         const placed = try self.alloc.alloc(quads.PositionedGlyph, shaped.glyphs.len);
         errdefer self.alloc.free(placed);
         for (shaped.glyphs, placed) |g, *p| {
-            const entry = try self.atlasEntry(selected, face_id, variant, g.glyph_id);
+            const entry = try self.atlasEntry(selected, face_id, variant, g.glyph_id, text, cells);
             p.* = .{ .entry = entry, .x_advance = g.x_advance, .y_advance = g.y_advance, .x_offset = g.x_offset, .y_offset = g.y_offset };
         }
         const owned = try self.alloc.dupe(u8, lookup);
@@ -673,15 +842,15 @@ pub const GlyphCache = struct {
         try self.runs.put(self.alloc, owned, placed);
         if (text.len == 1 and text[0] < 128) self.ascii[@backingInt(variant)][text[0]] = placed;
     }
-    pub fn resolve(self: *GlyphCache, text: []const u8, variant: Variant) anyerror![]const quads.PositionedGlyph {
+    pub fn resolve(self: *GlyphCache, text: []const u8, variant: Variant, cells: u2) anyerror![]const quads.PositionedGlyph {
         if (text.len == 1 and text[0] < 128) if (self.ascii[@backingInt(variant)][text[0]]) |run| return run;
         var lookup_buf: [max_run_key]u8 = undefined;
-        return self.runs.get(try clusterKey(text, variant, &lookup_buf)) orelse error.RunNotPrepared;
+        return self.runs.get(try clusterKey(text, variant, cells, &lookup_buf)) orelse error.RunNotPrepared;
     }
 
-    pub fn prepareRun(self: *GlyphCache, texts: []const []const u8, variant: Variant) ![]const quads.PositionedGlyph {
+    pub fn prepareRun(self: *GlyphCache, texts: []const []const u8, cells: []const u2, variant: Variant) ![]const quads.PositionedGlyph {
         var lookup_buf: [max_run_key]u8 = undefined;
-        const wanted = runKey(texts, variant, &lookup_buf) orelse return error.ClusterTooLong;
+        const wanted = runKey(texts, cells, variant, &lookup_buf) orelse return error.ClusterTooLong;
         if (self.shaped_runs.get(wanted)) |glyphs| return glyphs;
         var placed: std.ArrayList(quads.PositionedGlyph) = .empty;
         errdefer placed.deinit(self.alloc);
@@ -694,7 +863,7 @@ pub const GlyphCache = struct {
             var shaped = try selected.shapeCells(self.alloc, texts[stretch..end], stretch, variant);
             defer shaped.deinit(self.alloc);
             for (shaped.glyphs) |g| {
-                const entry = try self.atlasEntry(selected, face_id, variant, g.glyph_id);
+                const entry = try self.atlasEntry(selected, face_id, variant, g.glyph_id, texts[g.cluster], cells[g.cluster]);
                 try placed.append(self.alloc, .{ .entry = entry, .x_advance = g.x_advance, .y_advance = g.y_advance, .x_offset = g.x_offset, .y_offset = g.y_offset, .cell = @intCast(g.cluster) });
             }
             stretch = end;
@@ -721,20 +890,19 @@ fn sortRunGlyphs(placed: []quads.PositionedGlyph) void {
     std.sort.insertion(quads.PositionedGlyph, placed, {}, Ctx.before);
 }
 
-fn runKey(texts: []const []const u8, variant: Variant, buf: []u8) ?[]u8 {
-    if (buf.len < 1) return null;
+fn runKey(texts: []const []const u8, cells: []const u2, variant: Variant, buf: []u8) ?[]u8 {
     buf[0] = @backingInt(variant);
     var n: usize = 1;
-    for (texts) |text| {
+    for (texts, cells) |text, wide| {
         if (n + 1 + text.len > buf.len) return null;
-        buf[n] = @intCast(text.len);
+        buf[n] = @as(u8, wide) << 6 | @as(u6, @intCast(text.len));
         @memcpy(buf[n + 1 .. n + 1 + text.len], text);
         n += 1 + text.len;
     }
     return buf[0..n];
 }
 
-test "a FontSet keeps its own copy of the families it was opened with, and its window's panes share one per configuration; a fallback needn't be monospaced, one that isn't installed or is in colour is left out, and the terminal font must be both installed and monospaced" {
+test "a FontSet keeps its own copy of the families it was opened with, and its window's panes share one per configuration; a fallback needn't be monospaced, one that isn't installed is left out, one in colour draws an emoji it has a glyph FreeType can draw in colour for; the fonts nom carries come after them all, the icons and colour emoji before the system's and the text emoji after them, and draw icons, emoji and what asks to be one, and an emoji asked for as text that no other font has, but not a digit, a check mark or an emoji the person's own font has; the terminal font must be both installed and monospaced; box lines are as thick as the face's underline, or 0.15 of its x-height without one, rounded up to whole pixels" {
     const a = std.testing.allocator;
     var sets: Cache = .{ .alloc = a };
     defer sets.deinit();
@@ -783,17 +951,32 @@ test "a FontSet keeps its own copy of the families it was opened with, and its w
     // size, so its glyph cache's first draw there opens nothing more.
     var hidpi = try sets.acquirePane(.{}, 13, 2);
     const scaled = hidpi.set;
-    var glyph_atlas = try atlas.Atlas.init(a, atlasWidth(26), 256);
-    defer glyph_atlas.deinit(a);
-    var glyphs: GlyphCache = .{ .alloc = a, .fonts = &hidpi, .glyph_atlas = &glyph_atlas };
+    var glyphs: GlyphCache = try .init(a, &hidpi);
     defer glyphs.deinit();
     try glyphs.setPixelSize(scaledPixels(13, 2));
     try std.testing.expectEqual(scaled, hidpi.set);
     hidpi.release();
 
-    const listed = [_][:0]const u8{ "monospace", "Nom Fixture Sans", "No Such Family", "Noto Color Emoji", "DejaVu Serif" };
+    const listed = [_][:0]const u8{ "monospace", "Nom Fixture Sans", "No Such Family", "DejaVu Serif" };
     var mixed = try sets.acquire(13, &listed, .{});
-    try std.testing.expectEqual(@as(usize, 3), mixed.set.faces.len);
+    try std.testing.expectEqual(@as(usize, 6), mixed.set.faces.len);
+    for ([_]struct { []const u8, u32 }{
+        .{ "\u{f07b}", 3 },                            .{ "1", 0 },
+        .{ "1\u{fe0f}", 4 },                           .{ "\u{2714}", 0 },
+        .{ "\u{2714}\u{fe0e}", 0 },                    .{ "\u{2714}\u{fe0f}", 4 },
+        .{ "\u{26a1}", 4 },                            .{ "\u{26a1}\u{fe0e}", 0 },
+        .{ "\u{1f1ef}\u{1f1f5}", 4 },                  .{ "\u{1f44d}\u{1f3fe}", 4 },
+        .{ "\u{1f468}\u{1f3fe}\u{200d}\u{1f4bb}", 4 }, .{ "\u{1f9d1}\u{fe0e}", 5 },
+        .{ "\u{261d}\u{1f3fd}", 4 },                   .{ "\u{2705}", 4 },
+        .{ "\u{1f3f3}\u{200d}\u{1f308}", 4 },          .{ "1\u{200d}", 0 },
+        .{ "\u{26f9}\u{200d}\u{2642}\u{fe0f}", 4 },    .{ "\u{1f575}\u{200d}\u{2642}\u{fe0f}", 4 },
+    }) |case| {
+        errdefer std.debug.print("{s}\n", .{case[0]});
+        try std.testing.expectEqual(case[1], try mixed.set.faceForCluster(case[0], .regular));
+    }
+    try std.testing.expect(try mixed.set.faceForCluster("\u{23fa}", .regular) >= mixed.set.faces.len);
+    const system = mixed.set.face(try mixed.set.faceForCluster("\u{10fffd}", .regular));
+    try std.testing.expectEqualStrings("Nom Fixture Color", std.mem.span(system.handles[0].face.*.family_name));
     try std.testing.expectEqualStrings("Nom Fixture Sans", std.mem.span(mixed.set.face(1).handles[0].face.*.family_name));
     try std.testing.expectEqual(@as(u32, 2), try mixed.set.faceForCluster("\u{1e9e}", .bold));
     try std.testing.expectEqual(FontSet.primary_face_id, try mixed.set.faceForCluster("a", .regular));
@@ -801,8 +984,36 @@ test "a FontSet keeps its own copy of the families it was opened with, and its w
     try std.testing.expectEqual(mixed.set, again.set);
     again.release();
     mixed.release();
+    var chosen = try sets.acquire(13, &.{"DejaVu Sans Mono"}, .{});
+    try std.testing.expectEqual(FontSet.primary_face_id, try chosen.set.faceForCluster("\u{26a1}", .regular));
+    try std.testing.expectEqual(@as(u32, 2), try chosen.set.faceForCluster("\u{26a1}\u{fe0f}", .regular));
+    chosen.release();
+    var undrawn = try sets.acquire(13, &.{ "monospace", "Nom Fixture Color" }, .{});
+    try std.testing.expectEqual(@as(u32, 1), try undrawn.set.faceForCluster("\u{2705}", .regular));
+    try std.testing.expectEqual(@as(u32, 3), try undrawn.set.faceForCluster("\u{26a1}", .regular));
+    try std.testing.expectEqual(FontSet.primary_face_id, try undrawn.set.faceForCluster("A\u{fe0f}", .regular));
+    try std.testing.expectEqual(@as(u32, 2), try undrawn.set.faceForCluster("\u{f07b}", .regular));
+    undrawn.release();
+    var strikes: [2]c.FT_Bitmap_Size = @splat(std.mem.zeroes(c.FT_Bitmap_Size));
+    strikes[0].height = 20;
+    strikes[1].height = 109;
+    for ([_]u16{ 13, 40, 200 }, [_]usize{ 0, 1, 1 }) |px, strike| try std.testing.expectEqual(strike, Face.strikeFor(&strikes, px));
+    var bgra = [_]u8{ 255, 0, 0, 255, 30, 60, 90, 120, 0, 90, 150, 150 };
+    var three = std.mem.zeroes(c.FT_Bitmap);
+    three.rows = 1;
+    three.width = 3;
+    three.pitch = bgra.len;
+    three.buffer = &bgra;
+    const shrunk = try resample(a, three, 2, 1);
+    defer a.free(shrunk);
+    try std.testing.expectEqualSlices(u8, &.{ 30, 20, 180, 210, 130, 80, 10, 140 }, shrunk);
     try std.testing.expectError(error.NotInstalled, sets.acquire(13, &.{"No Such Family"}, .{}));
     try std.testing.expectError(error.NoMonospaceFace, sets.acquire(13, &.{"DejaVu Serif"}, .{}));
+    var large = try sets.acquire(40, &same, .{});
+    try std.testing.expectEqual(@as(u32, 2), large.set.faces[0].grid.underline_thickness);
+    large.release();
+    for ([_][2]f32{ .{ 0.93, 10 }, .{ 1.008, 10 }, .{ 0, 10 }, .{ 0, 0 } }, [_]u16{ 1, 2, 2, 1 }) |face, line| try std.testing.expectEqual(line, lineWeight(face[0], face[1]));
+    for ([_][3]f32{ .{ -1.5, 1, 10 }, .{ 0, 1, 10 }, .{ 0, 0, 10 }, .{ 20, 1, 10 } }, [_]u16{ 11, 10, 12, 0 }) |face, top| try std.testing.expectEqual(top, underlineTop(10, face[0], face[1], face[2]));
     first.release();
     second.release();
 }

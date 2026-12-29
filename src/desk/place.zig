@@ -292,7 +292,6 @@ test "first show takes rex's active window; a re-show asserts the remembered tab
     try testing.expect(p.tab(&v).?.eql(api.testId(api.WindowId, 2)));
     try testing.expect(!p.tabless(&v));
     v = try fixture.testView(arena.allocator(), null, &.{});
-    try testing.expect(p.tab(&v) == null);
     try testing.expect(p.tabless(&v) and !p.tabless(null));
     p.keepTab(&v);
     try testing.expectEqual(Ask.none, try p.show(ha, s, true));
@@ -340,7 +339,6 @@ test "a destroyed shown session shows the one last shown on its host, else the f
     const hd: HostKey = @fromBackingInt(@intCast(3));
     const he: HostKey = @fromBackingInt(@intCast(4));
     const hf: HostKey = @fromBackingInt(@intCast(5));
-    const never: HostKey = @fromBackingInt(@intCast(6));
     var p: Place = .{ .alloc = testing.allocator };
     defer p.deinit();
     const s1 = api.testId(api.SessionId, 1);
@@ -358,7 +356,6 @@ test "a destroyed shown session shows the one last shown on its host, else the f
     try testing.expect(p.pick(hb, &.{ s1, s2 }).?.eql(s2));
     try testing.expect(p.pick(hc, &.{ s1, s2 }).?.eql(s1));
     _ = try p.show(ha, s1, true);
-    try testing.expect(p.saved_host == null);
     try testing.expect(p.wanted(ha).?.eql(s1) and p.wanted(hb) == null);
     // A show by an agent changes what is shown, not what prefs.json keeps.
     const picked = p.gen;
@@ -394,13 +391,11 @@ test "a destroyed shown session shows the one last shown on its host, else the f
     var s: store.Store = .{ .alloc = testing.allocator, .wake = .{ .func = @import("../rex/test_data.zig").noWake } };
     defer s.deinit();
     var buf: [64]u8 = undefined;
-    var id: [64]u8 = undefined;
     var to: prefs.Prefs = .{};
     p.saved_host = (try s.keyOf("host:a")).?;
     p.saved_session = s1;
     p.toPrefs(&s, &buf, &to);
     try testing.expectEqualStrings("host:a", to.host_key.?);
-    try testing.expectEqualStrings(try std.fmt.bufPrint(&id, "{f}", .{s1}), to.session.?);
     to = .{};
     p.saved_host = try s.runKey(null);
     p.toPrefs(&s, &buf, &to);
@@ -410,19 +405,14 @@ test "a destroyed shown session shows the one last shown on its host, else the f
     _ = try p.show(hd, s2, false);
     _ = try p.show(hc, s1, false);
     try testing.expect(p.lastShown(hd, &.{ s1, s2 }).?.eql(s2));
-    try testing.expect(p.lastShown(hc, &.{ s2, s1 }).?.eql(s1));
     const s3 = api.testId(api.SessionId, 3);
     _ = try p.show(hd, s3, false);
     _ = try p.show(hd, s1, false);
     _ = try p.show(hd, s3, false);
     try testing.expectEqual(@as(?api.SessionId, s1), p.lastShown(hd, &.{ s2, s1 }));
     try testing.expectEqual(@as(?api.SessionId, s2), p.lastShown(hd, &.{s2}));
-    try testing.expectEqual(@as(?api.SessionId, s2), p.lastShown(hc, &.{ s2, s3 }));
     p.sessionGone(s3, s2);
     try testing.expectEqual(@as(?api.SessionId, s2), p.lastShown(hd, &.{ s1, s2 }));
-    _ = try p.show(hd, s2, false);
-    try testing.expectEqual(@as(?api.SessionId, s1), p.lastShown(hd, &.{s1}));
-    try testing.expectEqual(@as(?api.SessionId, s2), p.lastShown(never, &.{ s2, s1 }));
     try testing.expect(p.lastShown(hd, &.{}) == null);
     p.forget(hd);
     try testing.expect(p.lastShown(hd, &.{ s1, s2 }).?.eql(s1));

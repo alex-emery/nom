@@ -2,6 +2,7 @@
 const std = @import("std");
 const api = @import("../rex/api.zig");
 const keys = @import("../term/keys.zig");
+const press = @import("press.zig");
 const store = @import("store.zig");
 
 pub const limit_ns = 10 * std.time.ns_per_s;
@@ -26,7 +27,7 @@ pub const Answer = struct {
     }
 };
 
-const Key = struct { event: keys.KeyEvent, prefix: ?[]const []const u8 = null };
+const Key = struct { event: keys.KeyEvent, forward: ?press.Forward = null };
 
 pub const Typeahead = struct {
     typed: std.ArrayList(union(enum) { key: Key, paste }) = .empty,
@@ -47,13 +48,13 @@ pub const Typeahead = struct {
         return self.reading or self.typed.items.len > 0;
     }
 
-    pub fn takesKey(self: *Typeahead, open: bool, event: keys.KeyEvent, prefix: ?[]const []const u8) !bool {
+    pub fn takesKey(self: *Typeahead, open: bool, event: keys.KeyEvent, forward: ?press.Forward) !bool {
         const takes = if (event.action == .press) open else self.down.contains(event.key);
         if (event.action != .repeat) self.down.remove(event.key);
         if (!takes) return false;
         if (event.action == .press) try self.down.insert(event.key);
         const a = self.words.allocator();
-        const copy = try api.payload(a, Key{ .event = event, .prefix = prefix });
+        const copy = try api.payload(a, Key{ .event = event, .forward = forward });
         try self.typed.append(a, .{ .key = try api.parse(Key, a, copy) });
         return true;
     }
@@ -64,7 +65,7 @@ pub const Typeahead = struct {
 
     pub fn send(self: *Typeahead, to: store.Target, window: anytype) void {
         while (self.typed.items.len > 0 and !self.reading) switch (self.typed.orderedRemove(0)) {
-            .key => |k| window.sendKey(to, k.event, k.prefix),
+            .key => |k| window.sendKey(to, k.event, k.forward),
             .paste => {
                 self.reading = true;
                 window.pasteTo(to);
@@ -118,9 +119,9 @@ test "what is typed ahead goes in order, a press's repeats and release after it 
         pastes: usize = 0,
         bells: usize = 0,
 
-        pub fn sendKey(self: *@This(), _: store.Target, event: keys.KeyEvent, prefix: ?[]const []const u8) void {
+        pub fn sendKey(self: *@This(), _: store.Target, event: keys.KeyEvent, forward: ?press.Forward) void {
             const a = self.arena.allocator();
-            for (prefix orelse &.{}) |name| self.log.print(a, "{s} ", .{name}) catch unreachable;
+            if (forward) |f| for (f.prefix) |name| self.log.print(a, "{s} ", .{name}) catch unreachable;
             self.log.print(a, "{t} {s} {s}\n", .{ event.action, event.key, event.text }) catch unreachable;
         }
 
@@ -148,7 +149,7 @@ test "what is typed ahead goes in order, a press's repeats and release after it 
     try testing.expect(!try ahead.takesKey(true, .{ .key = "key_a", .action = .repeat }, null));
     try testing.expect(!try ahead.takesKey(true, .{ .key = "key_a", .action = .release }, null));
     try testing.expect(!ahead.waits());
-    try testing.expect(try ahead.takesKey(true, .{ .key = &name, .text = "a" }, &.{&chord}));
+    try testing.expect(try ahead.takesKey(true, .{ .key = &name, .text = "a" }, .{ .lua = false, .prefix = &.{&chord} }));
     @memset(&name, 'x');
     @memset(&chord, 'x');
     try testing.expect(try ahead.takesKey(false, .{ .key = "key_a", .action = .repeat, .text = "a" }, null));

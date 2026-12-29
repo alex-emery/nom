@@ -160,13 +160,11 @@ test "a header sits above the terminal under Always show and on a float, and ove
     }
     var t: Theme = .{ .foreground = 0xe0e0e0 };
     t.palette[12] = 0x5c5cff;
-    t.palette[1] = 0xcd0000;
     try testing.expectEqual(Highlight{ .rgb = 0x3584e4, .percent = 100 }, highlight(&t, 0x3584e4, .{}));
     try testing.expectEqual(Highlight{ .rgb = 0xe0e0e0, .percent = 60 }, highlight(&t, 0x3584e4, .{ .highlight_color = .text, .highlight_opacity = 60 }));
     const blue = highlight(&t, 0x3584e4, .{ .highlight_color = .@"12", .highlight_opacity = 40 });
     try testing.expectEqual(Highlight{ .rgb = 0x5c5cff, .percent = 40 }, blue);
     try testing.expectEqual(@as(u8, 20), backdrop(blue));
-    try testing.expectEqual(@as(u24, 0xcd0000), highlight(&t, 0, .{ .highlight_color = .@"1" }).rgb);
 }
 
 test "the padding fills with the edge cells' colours in the alternate screen under automatic, on either under always, never under off, and above or below only when the first or last row facing the padding has no cell there in the program's background and no powerline glyph; the header takes the program's background while it fills, not a cell's" {

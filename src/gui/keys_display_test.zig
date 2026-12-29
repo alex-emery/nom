@@ -21,6 +21,7 @@ const wideEnough = @import("connection_display_test.zig").wideEnough;
 const fileHas = @import("settings_display_test.zig").fileHas;
 const transfers = @import("../desk/transfers.zig");
 const Window = @import("window.zig").Window;
+const TerminalWidget = @import("terminal_widget.zig").TerminalWidget;
 const title = @import("../desk/title.zig");
 const status = @import("../desk/status.zig");
 const api = @import("../rex/api.zig");
@@ -646,10 +647,6 @@ test "rex's keymap holds the chords: a held Ctrl+Shift+/ toggles the sidebar onc
     win.run(.{ .action = .mode_exit });
     try expectPill(frame, &.{});
 
-    // A key init.lua binds to a Lua function that raises an error, and an
-    // action it declares that raises one, run from the palette: "Action
-    // failed", naming the session and the key or the action's title, with
-    // rex's message.
     const init_lua = try test_rig.initLuaOf(rig, a);
     defer test_rig.writeFile(init_lua, "") catch {};
     try test_rig.writeFile(init_lua, "rex.bind(\"ctrl+shift+y\", function(ctx) error(\"nomtest boom\") end)\nrex.action{ name = \"nomboom\", title = \"Raise an error\", run = function(ctx) error(\"nomtest boom\") end }\nrex.bind(\"ctrl+b>z\", function(ctx) rex.session.set_label{ label = \"nomseq\" } return true end)\n");
@@ -692,33 +689,55 @@ test "rex's keymap holds the chords: a held Ctrl+Shift+/ toggles the sidebar onc
     try test_pointer.spinUntil(Fullscreen{ .win = win, .on = true }, Fullscreen.reached);
 }
 
-test "with a second rex up, an init.lua action still runs and its rex.server call is made there" {
+test "with a second rex up, an init.lua action still runs and its rex.server call is made there; an action a script asks for acts on the pane the script focused just before, by a queue or another client's perform, and at once where it names its pane; session.new then session.close leaves the person's session; one asked for by an init.lua action or key behind its own focus change is refused, the key held too, while two keys it sends are typed in order and a key after its Next Tab goes to that tab, and a host's down drops what its scripts asked for" {
     const rig = try openKeys("");
     defer rig.close();
     const win = rig.win.?;
     const host = rig.host();
-    _ = try rig.newSession();
+    const left = try rig.newSession();
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     const init_lua = try test_rig.initLuaOf(rig, a);
     defer test_rig.writeFile(init_lua, "") catch {};
 
-    // With the launcher's second rex up beside the first, an init.lua
-    // action still runs, sent with that server in servers, and one that calls rex.server("two") has its call made
-    // there and answered.
     const h2 = try rig.second();
-    try test_rig.writeFile(init_lua,
+    try test_rig.writeFile(init_lua, try std.mem.concat(a, u8, &.{
+        try std.fmt.allocPrint(a, "local nom = \"{f}\"\n", .{host.client_id.?}),
         \\rex.action{ name = "nomhere", title = "Answer here", run = function(ctx) return true end }
         \\rex.action{ name = "nomrelay", title = "Ask two", run = function(ctx)
         \\  local r, err = rex.server("two").call("server.version")
         \\  if not r then error(err) end
         \\  return true
         \\end }
+        \\rex.action{ name = "nomnested", title = "Ask nom", run = function(ctx)
+        \\  rex.call("client.perform", { client_id = nom, action = "pane.focus", args = { direction = "right" } })
+        \\  local r, err = rex.call("client.perform", { client_id = nom, action = "pane.close" })
+        \\  error(err and err.message or err)
+        \\end }
+        \\rex.bind("ctrl+shift+y", function(ctx)
+        \\  rex.call("client.perform", { client_id = nom, action = "pane.focus", args = { direction = "left" } })
+        \\  rex.call("client.perform", { client_id = nom, action = "pane.send_key", args = { key = "z" } })
+        \\  local r, err = rex.call("client.perform", { client_id = nom, action = "pane.send_key", args = { key = "z" } })
+        \\  error(err and err.message or err)
+        \\end)
+        \\rex.bind("ctrl+shift+j", function(ctx)
+        \\  for _, key in ipairs({ "p", "q" }) do
+        \\    local r, err = rex.call("client.perform", { client_id = nom, action = "pane.send_key", args = { key = key } })
+        \\    if err then error(err.message or err) end
+        \\  end
+        \\  return true
+        \\end)
+        \\rex.bind("ctrl+shift+u", function(ctx)
+        \\  rex.call("client.perform", { client_id = nom, action = "client.tab.next" })
+        \\  local r, err = rex.call("client.perform", { client_id = nom, action = "pane.send_key", args = { key = "r" } })
+        \\  if err then error(err.message or err) end
+        \\  return true
+        \\end)
         \\
-    );
+    }));
     win.run(.{ .action = .config_reload });
-    try test_pointer.spinUntil(test_rig.Declared{ .win = win, .name = "nomrelay", .title = "Ask two" }, test_rig.Declared.reached);
+    try test_pointer.spinUntil(test_rig.Declared{ .win = win, .name = "nomnested", .title = "Ask nom" }, test_rig.Declared.reached);
     const Done = struct {
         fn reached(w: *Window) bool {
             return w.waiting(.action) == 0;
@@ -733,8 +752,164 @@ test "with a second rex up, an init.lua action still runs and its rex.server cal
     try test_pointer.spinUntil(win, Done.reached);
     try testing.expect(test_rig.toastOf(win, (try notice.failed(a, shown, "Ask two", "")).key) == null);
     try testing.expectEqual(@as(usize, 1), test_rig.records(h2, .call, "server.version", asked_from));
+
+    const s = left.pane.session;
+    const editor = left.pane.block;
+    win.run(.{ .action = .split_right });
+    try test_pointer.spinUntil(test_rig.Focus{ .win = win, .block = editor, .is = false }, test_rig.Focus.reached);
+    const server = win.tabs.focused.?;
+    try rig.until(.{ .pane_drawn = .{ .rig = rig, .block = server } });
+    const right = rig.findPane(s, server, true) orelse return error.TestNoPane;
+    for ([_]*TerminalWidget{ left, right }) |term| try test_rig.waitScreen(term, "%");
+    const script = try test_rig.Rig.openClient(try test_rig.env("NOM_GUI_TEST_REX"));
+    defer script.close();
+    try script.call("session.attach", .{ .session_id = s });
+    c.gdk_clipboard_set_text(c.gtk_widget_get_clipboard(win.window), "PASTED");
+    for ([_]struct { queue: []const u8, in: *TerminalWidget, typed: []const u8 }{
+        .{ .queue = "{\"action\":\"pane.send_key\",\"args\":{\"key\":\"x\"}}", .in = right, .typed = "% x" },
+        .{ .queue = "{\"action\":\"pane.paste\"}", .in = right, .typed = "% xPASTED" },
+        .{ .queue = "{\"action\":\"pane.focus\",\"args\":{\"direction\":\"left\"}},{\"action\":\"pane.send_key\",\"args\":{\"key\":\"y\"}},{\"action\":\"pane.send_key\",\"args\":{\"key\":\"w\"}}", .in = left, .typed = "% yw" },
+    }) |row| {
+        errdefer std.debug.print("queue {s}\n", .{row.queue});
+        try focusShown(rig, s, editor);
+        try focusUnseen(script, s, server);
+        win.queued(host, try std.fmt.allocPrint(a, "{{\"client_actions\":[{s}]}}", .{row.queue}));
+        try test_rig.waitScreen(row.in, row.typed);
+    }
+    try focusShown(rig, s, editor);
+    try focusUnseen(script, s, server);
+    win.queued(host, "{\"client_actions\":[{\"action\":\"pane.copy_mode.enter\"}]}");
+    try test_pointer.spinUntil(right, inCopyMode);
+    win.run(.{ .action = .copy_mode_exit });
+
+    try focusShown(rig, s, editor);
+    const named_from = rig.store.now();
+    try askToPerform(host, try std.fmt.allocPrint(a, "{{\"call_id\":\"n\",\"action\":\"pane.send_key\",\"args\":{{\"key\":\"z\"}},\"block_id\":\"{f}\"}}", .{editor}));
+    win.pump();
+    try testing.expectEqual(@as(usize, 0), rig.sent("session.view", named_from));
+    try test_rig.waitScreen(left, "% ywz");
+    const keys_from = rig.store.now();
+    win.queued(host, "{\"client_actions\":[{\"action\":\"pane.send_key\",\"args\":{\"key\":\"a\"}},{\"action\":\"pane.send_key\",\"args\":{\"key\":\"b\"}},{\"action\":\"pane.send_key\",\"args\":{\"key\":\"c\"}}]}");
+    try test_rig.waitScreen(left, "% ywzabc");
+    try testing.expectEqual(@as(usize, 1), rig.sent("session.view", keys_from));
+
+    win.runNamed("nomnested", .{}, null, "palette");
+    const refused = try notice.failed(a, shown, "Ask nom", "");
+    _ = try rig.expectToast(refused.key, "Action failed", try std.fmt.allocPrint(a, "{s}: Ask nom could not be completed. init.lua:11: the action before it waits for a running init.lua function to end; a rex.action can queue both with rex.client.queue", .{shown}));
+
+    const chord = "ctrl+shift+y";
+    try focusShown(rig, s, editor);
+    try rig.keyboard().press(chord);
+    const key_refused = try notice.failed(a, shown, "Ctrl+Shift+Y", "");
+    _ = try rig.expectToast(key_refused.key, "Action failed", try std.fmt.allocPrint(a, "{s}: Ctrl+Shift+Y could not be completed. dispatching client key to the configuration file: {s}:17: the action before it waits for a running init.lua function to end; a rex.action can queue both with rex.client.queue", .{ shown, init_lua }));
+    const held: Held = .{ .host = host, .from = rig.store.now() };
+    try rig.keyboard().hold(chord);
+    try test_pointer.spinUntil(held, Held.repeated);
+    try rig.keyboard().lift(chord);
+    try test_pointer.spinUntil(held, Held.answered);
+    for (host.ring.held()) |run| for (run) |r| if (r.at_ns >= held.from and std.mem.eql(u8, r.name.text(), "client.key")) try testing.expect(r.ms < 4 * std.time.ms_per_s);
+    try rig.keyboard().press("ctrl+shift+j");
+    try test_rig.waitScreen(left, "% ywzabcpq");
+    win.run(.{ .action = .tab_new, .remote = true });
+    try test_pointer.spinUntil(test_rig.Focus{ .win = win, .block = editor, .is = false }, test_rig.Focus.reached);
+    try rig.keyboard().press("ctrl+shift+u");
+    try test_pointer.spinUntil(test_rig.Focus{ .win = win, .block = editor }, test_rig.Focus.reached);
+    try rig.until(.{ .pane_drawn = .{ .rig = rig, .block = editor } });
+    try test_rig.waitScreen(rig.findPane(s, editor, true) orelse return error.TestNoPane, "% ywzabcpqr");
+
+    const had = host.sessions.items.len;
+    const queued_from = rig.store.now();
+    win.queued(host, "{\"client_actions\":[{\"action\":\"session.new\"},{\"action\":\"session.close\"}]}");
+    try test_pointer.spinUntil(Closed{ .rig = rig, .from = queued_from, .left = had }, Closed.reached);
+    try testing.expect(host.session(s) != null);
+    const made = try rig.sessionOn(host, "made");
+    win.pump();
+    win.follow = .{ .host = host.handle, .session = made, .picked = true };
+    const closing_from = rig.store.now();
+    win.queued(host, "{\"client_actions\":[{\"action\":\"session.close\"}]}");
+    try testing.expectEqual(@as(usize, 0), rig.sent("session.view", closing_from));
+    rig.store.changed();
+    win.pump();
+    try test_pointer.spinUntil(Closed{ .rig = rig, .from = closing_from, .left = had }, Closed.reached);
+    try testing.expect(host.session(s) != null);
+    win.run(.{ .action = .session_select, .session_id = try std.fmt.allocPrint(a, "{f}", .{s}) });
+    try rig.until(.{ .pane_drawn = .{ .rig = rig, .block = editor } });
+
+    try focusShown(rig, s, editor);
+    try askToPerform(host, "{\"call_id\":\"f\",\"action\":\"pane.focus\",\"args\":{\"direction\":\"right\"}}");
+    try askToPerform(host, "{\"call_id\":\"c\",\"action\":\"pane.close\"}");
+    win.pump();
+    try test_pointer.spinUntil(PaneGone{ .win = win, .block = server }, PaneGone.reached);
+    try testing.expect(win.tabs.frames.get(editor) != null);
+
+    try rig.showDrawn(h2, try rig.sessionOn(h2, "two-scripts"));
+    const sidebar = win.choices.sidebar;
+    try askToPerform(h2, "{\"call_id\":\"s\",\"action\":\"pane.send_key\",\"args\":{\"key\":\"x\"}}");
+    try askToPerform(h2, "{\"call_id\":\"t\",\"action\":\"client.sidebar.toggle\"}");
+    win.pump();
+    try testing.expect(!test_rig.scriptsRan(win));
+    win.run(.{ .action = .host_disconnect, .host = "two" });
+    try test_pointer.spinUntil(win, test_rig.scriptsRan);
+    try testing.expectEqual(sidebar, win.choices.sidebar);
+    win.run(.{ .action = .host_connect, .host = "two" });
     try test_rig.cleanLoad(rig, init_lua);
 }
+
+const Closed = struct {
+    rig: *test_rig.Rig,
+    from: u64,
+    left: usize,
+    fn reached(s: @This()) bool {
+        return s.rig.sent("session.destroy", s.from) > 0 and s.rig.host().sessions.items.len == s.left;
+    }
+};
+
+const Held = struct {
+    host: *store_mod.Host,
+    from: u64,
+    fn repeated(s: @This()) bool {
+        return test_rig.records(s.host, .call, "client.key", s.from) >= 6;
+    }
+    fn answered(s: @This()) bool {
+        return !s.host.awaits("client.key");
+    }
+};
+
+fn askToPerform(h: *store_mod.Host, payload: []const u8) !void {
+    const alloc = h.store.alloc;
+    try h.raised.append(alloc, .{ .type = try alloc.dupe(u8, "client_perform_requested"), .payload = try alloc.dupe(u8, payload) });
+}
+
+fn focusShown(rig: *test_rig.Rig, s: api.SessionId, block: api.BlockId) !void {
+    _ = rig.host().callWith("session.focus_block", .{ .session_id = s, .block_id = block }, .none);
+    const Shown = struct {
+        rig: *test_rig.Rig,
+        block: api.BlockId,
+        fn reached(shown: @This()) bool {
+            return !shown.rig.host().awaits("session.focus_block") and test_rig.Focus.reached(.{ .win = shown.rig.win.?, .block = shown.block });
+        }
+    };
+    try test_pointer.spinUntil(Shown{ .rig = rig, .block = block }, Shown.reached);
+}
+
+fn focusUnseen(script: *test_rig.Rig, s: api.SessionId, block: api.BlockId) !void {
+    const h = script.host();
+    _ = h.callWith("session.focus_block", .{ .session_id = s, .block_id = block }, .none);
+    const by = os.monotonicNs() + 5 * std.time.ns_per_s;
+    while (h.awaits("session.focus_block")) if (os.monotonicNs() > by) return error.TestHung else script.store.pump();
+}
+
+fn inCopyMode(term: *TerminalWidget) bool {
+    return term.copyView() != null;
+}
+
+const PaneGone = struct {
+    win: *Window,
+    block: api.BlockId,
+    fn reached(s: @This()) bool {
+        return s.win.tabs.frames.get(s.block) == null;
+    }
+};
 
 const ask_a_branch =
     \\rex.action{ name = "nomask", title = "Ask a branch", run = function(ctx)
@@ -744,7 +919,7 @@ const ask_a_branch =
     \\
 ;
 
-test "Rename Tab offers Restore Default Title on a named tab and Rename to once the text differs, takes the rest of the name after another window took the focus and gave it back and another client splits the pane, closes at a click on a pane's notification, which gets what's typed next, closes at a press on a pane's header or another tab's row, which acts, and not at one inside it, and closes when another client closes its tab, the rest of the name reaching no pane; the palette lists tabs, sessions and commands under their headings, and Ctrl+J and Ctrl+K move only while Vim motions are on, off from launch; a switch typed there flips and is saved and its row's word with it, a choice's list opens on the one held and a number out of range is refused in the box; an input prompt's chip is its title, a typed x joins its value, as does a y typed after presses that fold and unfold the session and another client's close of the focused pane, a press on another pane's header or the tab's row gives the pane the keyboard and leaves the prompt open, and it stops showing at its timeout, after which a prompt nobody typed in lets the next one show and one typed in doesn't; the palette runs the action it lists after init.lua puts another before it; over the person's box it is unsupported, under one it is cancelled, and an action picked from the palette shows its own; Change Session lists each host's sessions under its heading, whose New Session makes one there, ticks and highlights the shown session and offers New Session for a query naming none" {
+test "Rename Tab offers Restore Default Title on a named tab and Rename to once the text differs, takes the rest of the name after another window took the focus and gave it back and another client splits the pane, closes at a click on a pane's notification, which gets what's typed next, closes at a press on a pane's header or another tab's row, which acts, and not at one inside it, and closes when another client closes its tab, the rest of the name reaching no pane; the palette lists tabs, sessions and commands under their headings, and Ctrl+J and Ctrl+K move only while Vim motions are on, off from launch; a switch typed there flips and is saved and its row's word with it, a choice's list opens on the one held and a number out of range is refused in the box; an input prompt's chip is its title, a typed x joins its value, as does a y typed after presses that fold and unfold the session and another client's close of the focused pane, a press on another pane's header or the tab's row gives the pane the keyboard and leaves the prompt open, and it stops showing at its timeout, after which a prompt nobody typed in lets the next one show and one typed in doesn't; the palette runs the action it lists after init.lua puts another before it; over the person's box it is told the app is busy, under one it is cancelled, the file browser's Rename asks in the palette from a sequence and in its own line from a key bound to its block type, and asks nobody from a tab not shown, and an action picked from the palette shows its own; Change Session lists each host's sessions under its heading, whose New Session makes one there, ticks and highlights the shown session and offers New Session for a query naming none" {
     const rig = try openKeys("[keyboard]\nvim-motions = false\n");
     defer rig.close();
     const keyboard = rig.keyboard();
@@ -821,9 +996,6 @@ test "Rename Tab offers Restore Default Title on a named tab and Rename to once 
         try testing.expect(!win.palette.open);
     }
 
-    // The palette: a typed n lists the matching tabs, sessions and commands
-    // under their headings in that order, as desk's root list groups them;
-    // Ctrl+J moves the highlight down and Ctrl+K up.
     _ = host.callWith("session.set_label", .{ .session_id = s, .label = "nomsession" }, .none);
     try rig.until(.{ .session_named = .{ .host = host, .name = "nomsession" } });
     try watch.press(keyboard, "ctrl+shift+p");
@@ -834,17 +1006,14 @@ test "Rename Tab offers Restore Default Title on a named tab and Rename to once 
     const footer_words = [_][]const u8{ "", "Change Keybinding", "Ctrl+Return", "Action", "Return" };
     try testing.expectEqual(footer_words.len, n_footer);
     for (footer_words, footer[0..footer_words.len]) |want, got| try testing.expectEqualStrings(want, got);
+    try testing.expect(c.gtk_list_box_row_get_header(c.gtk_list_box_get_row_at_index(@ptrCast(win.palette.list), 0)) == null);
     try watch.press(keyboard, "n");
-    var headings: [3][]const u8 = undefined;
+    var headings: [5][]const u8 = undefined;
     var n_headings: usize = 0;
     var row_at: c_int = 0;
-    while (c.gtk_list_box_get_row_at_index(@ptrCast(win.palette.list), row_at)) |row| : (row_at += 1) {
-        const h = c.gtk_list_box_row_get_header(row) orelse continue;
-        try testing.expect(n_headings < headings.len);
-        headings[n_headings] = std.mem.span(c.gtk_label_get_text(@ptrCast(h)));
-        n_headings += 1;
-    }
-    for ([_][]const u8{ "Tabs", "Sessions", "Commands" }, headings) |want, got| try testing.expectEqualStrings(want, got);
+    while (c.gtk_list_box_get_row_at_index(@ptrCast(win.palette.list), row_at)) |row| : (row_at += 1) test_rig.labelsOf(c.gtk_list_box_row_get_header(row) orelse continue, &headings, &n_headings);
+    try testing.expectEqual(@as(usize, 4), n_headings);
+    for ([_][]const u8{ "Tabs", "Commands", "Sessions", "Pane" }, headings[0..n_headings]) |want, got| try testing.expectEqualStrings(want, got);
     try watch.press(keyboard, "ctrl+j");
     try testing.expectEqual(@as(?usize, 0), win.palette.selected());
     win.commit("keyboard.vim_motions", true);
@@ -1044,7 +1213,7 @@ test "Rename Tab offers Restore Default Title on a named tab and Rename to once 
     try rig.until(.{ .toast = .{ .win = win, .key = answered.key } });
     try testing.expect(std.mem.endsWith(u8, test_rig.toastOf(win, answered.key).?.body, "answered feature/xy"));
     beside.close();
-    for ([_]enum { over, under }{ .over, .under }, [_][]const u8{ "answered unsupported", "answered cancelled" }) |prompt, says| {
+    for ([_]enum { over, under }{ .over, .under }, [_][]const u8{ "answered busy", "answered cancelled" }) |prompt, says| {
         errdefer std.debug.print("a prompt {t} the person's box\n", .{prompt});
         win.toasts.dismiss(answered.key);
         if (prompt == .over) win.run(.{ .action = .session_rename });
@@ -1059,8 +1228,6 @@ test "Rename Tab offers Restore Default Title on a named tab and Rename to once 
         try testing.expect(win.palette.asking == .rename_session);
         try watch.press(keyboard, "escape");
     }
-    // Asked again, the prompt stops showing once its timeout_ms has passed
-    // on the window's clock, the rig's, and not a moment before.
     win.run(.{ .action = .palette_toggle });
     try keyboard.typeText("ask a branch");
     try rig.until(.{ .typed = .{ .win = win, .text = "ask a branch" } });
@@ -1262,6 +1429,79 @@ test "Rename Tab offers Restore Default Title on a named tab and Rename to once 
     try other.call("session.create", .{ .label = "nomreturn", .initial_windows = .{.{ .layout = .{ .block = .{ .flavor = api.shell_flavor } } }} });
     try rig.until(.{ .session_named = .{ .host = two, .name = "nomreturn" } });
     try rig.until(.{ .pane_drawn = .{ .rig = rig, .session = two.sessions.items[0].id } });
+    const folder = try std.fmt.allocPrintSentinel(a, "{s}/nomfiles", .{try test_rig.env("XDG_RUNTIME_DIR")}, 0);
+    _ = c.g_mkdir_with_parents(folder.ptr, 0o700);
+    defer _ = c.g_rmdir(folder.ptr);
+    const old_file = try std.fmt.allocPrintSentinel(a, "{s}/old.txt", .{folder}, 0);
+    const new_file = try std.fmt.allocPrintSentinel(a, "{s}/old.txts", .{folder}, 0);
+    try test_rig.writeFile(old_file, "");
+    defer _ = c.g_remove(old_file.ptr);
+    defer _ = c.g_remove(new_file.ptr);
+    const rename = "com.superlogical.fs.rename";
+    try test_rig.writeFile(init_lua, "rex.bind(\"shift+z\", \"client.sidebar.toggle\")\nrex.bind(\"Z\", \"" ++ rename ++ "\")\nrex.bind(\"ctrl+shift+/\", \"" ++ rename ++ "\")\nrex.bind(\"ctrl+b>q\", \"" ++ rename ++ "\")\n");
+    try rig.showDrawn(host, s);
+    try test_pointer.spinUntil(test_rig.Focus{ .win = win, .block = first_block }, test_rig.Focus.reached);
+    win.run(.{ .action = .config_reload });
+    const Bound = struct {
+        fn reached(w: *Window) bool {
+            w.refresh();
+            for (w.keymap.bindings) |b| if (std.mem.eql(u8, b.action, rename) and b.keys.len == 2) return true;
+            return false;
+        }
+
+        fn browsing(w: *Window) bool {
+            const block = w.tabs.focused orelse return false;
+            const h = w.shownHost() orelse return false;
+            return h.isUp() and !h.hasTerminalCreator(w.place.session.?, block);
+        }
+    };
+    try test_pointer.spinUntil(win, Bound.reached);
+    _ = host.callWith("session.new_split", .{ .session_id = s, .anchor_id = first_block, .direction = "horizontal", .side = "after", .layout = .{ .block = .{ .flavor = "com.superlogical.fs.browser" } }, .focus = true }, .none);
+    try test_pointer.spinUntil(win, Bound.browsing);
+    const files = win.tabs.focused.?;
+    try rig.until(.{ .pane_drawn = .{ .rig = rig, .session = s, .block = files, .fit = true } });
+    const browser = rig.findPane(s, files, true).?;
+    _ = host.blockCall("com.superlogical.fs.go_to", s, files, .{ .path = folder }, .none);
+    try test_rig.waitScreen(browser, "old.txt");
+    const toggles = watch.toggles;
+    for ([_][]const u8{ "ctrl+shift+/", "shift+z" }) |chord| {
+        errdefer std.debug.print("{s} in the file browser\n", .{chord});
+        try watch.press(keyboard, chord);
+        try test_rig.waitScreen(browser, "Rename: old.txt");
+        try testing.expectEqual(toggles, watch.toggles);
+        try testing.expect(win.prompt == null);
+        try watch.press(keyboard, "escape");
+        try test_rig.waitScreen(browser, "enter open");
+    }
+    try watch.press(keyboard, "ctrl+b");
+    try watch.press(keyboard, "q");
+    try test_pointer.spinUntil(win, Prompted.reached);
+    try testing.expectEqualStrings("Rename", std.mem.span(c.gtk_label_get_text(@ptrCast(win.palette.chip))));
+    try testing.expectEqualStrings("Rename", rowText(win, 0) orelse "(no row)");
+    try rig.until(.{ .typed = .{ .win = win, .text = "old.txt" } });
+    try keyboard.typeText("s");
+    try rig.until(.{ .typed = .{ .win = win, .text = "old.txts" } });
+    try keyboard.press("return");
+    try test_rig.waitScreen(browser, "old.txts");
+    try testing.expect(c.g_file_test(new_file.ptr, c.G_FILE_TEST_EXISTS) != 0);
+    win.run(.{ .action = .tab_new });
+    try test_pointer.spinUntil(win, struct {
+        fn reached(w: *Window) bool {
+            return !Bound.browsing(w) and !w.palette.open;
+        }
+    }.reached);
+    const Answered = struct {
+        rig: *test_rig.Rig,
+        from: u64,
+        fn reached(n: @This()) bool {
+            return n.rig.sent("client.reply", n.from) > 0;
+        }
+    };
+    const asked = rig.store.now();
+    _ = host.callWith("client.action", .{ .action = rename, .origin = "palette", .session_id = s, .block_id = files }, .none);
+    try test_pointer.spinUntil(Answered{ .rig = rig, .from = asked }, Answered.reached);
+    try testing.expect(win.prompt == null);
+    try testing.expect(!win.palette.open);
     try test_rig.cleanLoad(rig, init_lua);
 }
 

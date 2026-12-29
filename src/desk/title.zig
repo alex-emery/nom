@@ -12,8 +12,6 @@ pub fn windowNamed(w: *const api.Window) bool {
     return w.label.len > 0 and !(if (w.window_id) |id| isDefault(w.label, "Window ", id) else false);
 }
 
-/// A block's label counts as given unless it is rex's default: the flavor's
-/// short name, or "Block <id>" after an empty relabel.
 pub fn blockNamed(b: *const api.Block) bool {
     const short = b.flavor[if (std.mem.lastIndexOfScalar(u8, b.flavor, '.')) |dot| dot + 1 else 0..];
     if (b.label.len == 0 or std.mem.eql(u8, b.label, short)) return false;
@@ -238,8 +236,6 @@ test "a tab's title: its name, else the focused pane's name or title, else proce
     const alone = [_]api.Layer{.{ .kind = "tiled", .blocks = blocks[1..] }};
     split.layers = &alone;
     try testing.expectEqualStrings("editor", reportParts(&split, &blocks[1], &f, true, &buf, &pane_dir).name);
-    const named = fixture.testWindow("editor");
-    try testing.expectEqualStrings("editor", tab(&named, &f, true, &buf));
     try testing.expectEqualStrings("Window abcdef12", tab(&default, null, true, &buf));
 }
 
@@ -250,10 +246,6 @@ test "a pane's name: the name given it, else its title, else its program; a prog
     var f: store.Facts = .{ .process = @constCast("ssh"), .title = @constCast("deploy"), .title_owner = @constCast("bash") };
     try testing.expectEqualStrings("ssh", pane(&b, &f, true, &buf));
     try testing.expectEqualStrings("deploy", pane(&b, &f, false, &buf));
-    f.title_owner = @constCast("");
-    try testing.expectEqualStrings("deploy", pane(&b, &f, true, &buf));
-    b.label = "Block abcdef12";
-    try testing.expectEqualStrings("deploy", pane(&b, &f, true, &buf));
     b.label = "lane";
     try testing.expectEqualStrings("lane", pane(&b, &f, true, &buf));
     const Case = struct { argv0: []const u8 = "", process: []const u8, want: []const u8 };

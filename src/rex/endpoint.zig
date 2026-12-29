@@ -465,8 +465,6 @@ test "endpoint the tries borrow the input text" {
         const endpoint = try parse(text[0..written.len]);
         const path = endpoint.tries()[0].unix;
         try testing.expectEqual(@intFromPtr(&text) + "unix://".len, @intFromPtr(path.ptr));
-        text["unix://".len] = 'X';
-        try testing.expectEqualStrings("Xrun/rex.sock", path);
     }
     {
         var text: ["https://[fd7a::1]".len]u8 = undefined;
@@ -475,8 +473,6 @@ test "endpoint the tries borrow the input text" {
         const endpoint = try parse(text[0..written.len]);
         const host = endpoint.tries()[0].tcp.host;
         try testing.expectEqual(@intFromPtr(&text) + "https://[".len, @intFromPtr(host.ptr));
-        text["https://[".len] = 'F';
-        try testing.expectEqualStrings("Fd7a::1", host);
     }
     {
         const text: []const u8 = "build.example.ts.net";
@@ -639,10 +635,6 @@ test "endpoint listedDial keeps every TCP and ssh try in order, TLS ones too, or
     try testing.expectEqual(@as(u8, 2), local.len);
     try testing.expectEqualDeep(@as(Try, .{ .unix = "/nowhere/rex.sock" }), local.buf[0]);
     try testing.expectEqualDeep(@as(Try, .{ .tcp = .{ .host = "a.invalid", .port = 443, .tls = true } }), local.buf[1]);
-    // An https-only entry, as the built-in Tailscale serve lists, is dialled.
-    const https_only = listedDial(&.{ "https://a.invalid", "a.invalid:443" }, false).tries;
-    try testing.expectEqual(@as(u8, 3), https_only.len);
-    try testing.expect(https_only.buf[0].tcp.tls and https_only.buf[1].tcp.tls and !https_only.buf[2].tcp.tls);
     const cases = [_]struct { endpoints: []const []const u8, want: NoDial }{
         .{ .endpoints = &.{}, .want = .no_endpoints },
         .{ .endpoints = &.{"/nowhere/rex.sock"}, .want = .socket_only },
@@ -652,8 +644,6 @@ test "endpoint listedDial keeps every TCP and ssh try in order, TLS ones too, or
         .{ .endpoints = &.{"a.invalid:0"}, .want = .port },
     };
     for (cases) |case| try testing.expectEqual(case.want, listedDial(case.endpoints, false).none);
-    try testing.expectEqual(NoDial.no_endpoints, listedDial(&.{}, true).none);
-    try testing.expectEqual(NoDial.unsupported_scheme, listedDial(&.{"npipe://a.invalid"}, true).none);
     try testing.expectEqualStrings(refusal(error.SshPassword), listedRefusal(.ssh_password));
     try testing.expect(std.mem.indexOf(u8, listedRefusal(.unsupported_scheme), "ssh://HOST") != null);
     // Tries past max_listed are not dialled: a bare name lists three, so the

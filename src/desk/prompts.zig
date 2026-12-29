@@ -2,6 +2,7 @@
 const std = @import("std");
 const actions = @import("actions.zig");
 const api = @import("../rex/api.zig");
+const control = @import("../rex/control.zig");
 const endpoint = @import("../rex/endpoint.zig");
 const max_answer_bytes = @import("../rex/ssh_tunnel.zig").max_answer_bytes;
 const hosts = @import("hosts.zig");
@@ -180,16 +181,19 @@ pub fn resolve(name: []const u8, args: Args) ?Run {
     return null;
 }
 
-pub fn queuedRuns(a: std.mem.Allocator, body: []const u8) []const Run {
-    const Queued = struct { client_actions: ?[]const struct { action: []const u8, args: ?std.json.Value = null } = null };
-    const queued = std.json.parseFromSliceLeaky(Queued, a, body, .{ .ignore_unknown_fields = true }) catch return &.{};
-    var runs: std.ArrayList(Run) = .empty;
-    for (queued.client_actions orelse &.{}) |act| {
-        const r = resolve(act.action, Args.of(act.args)) orelse continue;
+pub const Queued = struct { name: []const u8, args: Args };
+
+pub fn queue(a: std.mem.Allocator, body: []const u8) []const Queued {
+    const Answer = struct { client_actions: ?[]const struct { action: []const u8, args: ?std.json.Value = null } = null };
+    const answer = api.parse(Answer, a, body) catch return &.{};
+    var asked: std.ArrayList(Queued) = .empty;
+    for (answer.client_actions orelse &.{}) |act| {
+        const args: Args = .of(act.args);
+        const r = resolve(act.action, args) orelse continue;
         if (r.action == .agents_setup or actions.flavorOf(r.action) != null) continue;
-        runs.append(a, r) catch return runs.items;
+        asked.append(a, .{ .name = act.action, .args = args }) catch return asked.items;
     }
-    return runs.items;
+    return asked.items;
 }
 
 /// Why a perform is refused, or null to run it. Actions that open the
@@ -230,8 +234,6 @@ pub const Perform = struct {
 
 pub const Item = struct { id: []const u8, title: []const u8, subtitle: []const u8 = "", detail: []const u8 = "", icon: [:0]const u8 = "", selected: bool = false };
 
-/// The pictures an item can name, each shipped as
-/// nom-prompt-<name>-symbolic; an unknown name gets none.
 pub const icons = [_][]const u8{ "document", "folder", "branch", "terminal", "code", "server", "database", "package", "globe", "link", "person", "tag", "clock", "star", "gear", "plus" };
 
 pub fn iconName(name: []const u8) [:0]const u8 {
@@ -245,10 +247,9 @@ pub const Prompt = struct {
     title: []const u8,
     /// The asking action's name, for the chip when the title is empty.
     action: []const u8 = "",
+    block_id: ?api.BlockId = null,
     pick: bool,
-    /// The submit row's label.
     confirm: []const u8 = "",
-    /// How long the server waits, from when it sent the prompt.
     timeout_ms: u32 = 0,
     placeholder: []const u8 = "",
     value: []const u8 = "",
@@ -265,6 +266,7 @@ pub const Prompt = struct {
         const Wire = struct {
             call_id: []const u8,
             action: ?[]const u8 = null,
+            block_id: ?api.BlockId = null,
             timeout_ms: u32 = 0,
             prompt: struct {
                 kind: []const u8,
@@ -281,6 +283,7 @@ pub const Prompt = struct {
         p.call_id = w.call_id;
         p.title = w.prompt.title;
         p.action = w.action orelse "";
+        p.block_id = w.block_id;
         p.confirm = w.prompt.confirm;
         p.timeout_ms = w.timeout_ms;
         p.pick = std.mem.eql(u8, w.prompt.kind, "pick");
@@ -306,8 +309,6 @@ pub const Prompt = struct {
         return p;
     }
 
-    /// What is asked, for the chip: the title, else the asking action's
-    /// keymap title or name, `titled`.
     pub fn heading(self: *const Prompt, titled: []const u8) []const u8 {
         return if (self.title.len > 0) self.title else titled;
     }
@@ -356,7 +357,7 @@ pub fn boxRow(box: Box, typed: []const u8, buf: []u8) ?BoxRow {
             return .{ .text = quoted(buf, "Forward", typed), .submits = typed };
         },
         .setting => |at| {
-            if (settings.problem(at, typed)) |why| return .{ .text = std.fmt.bufPrint(buf, "Must be {s}", .{why}) catch why, .submits = null, .chord = "" };
+            if (settings.problem(at, typed)) |why| return .{ .text = why, .submits = null, .chord = "" };
             return .{ .text = if (typed.len == 0) "Leave Empty" else quoted(buf, "Set to", typed), .submits = typed };
         },
     }
@@ -387,6 +388,14 @@ pub fn offersOther(allow_other: bool, typed: []const u8, items: anytype) bool {
 pub fn ticked(buf: []u8, n: usize) []const u8 {
     if (n == 0) return "None selected";
     return std.fmt.bufPrint(buf, "{d} selected", .{n}) catch "";
+}
+
+pub const Room = struct { shown: bool = true, typing: bool = false, prompted: bool = false, boxed: bool = false };
+
+pub fn turnedAway(room: Room, revision: u32) ?[2][]const u8 {
+    if (!room.shown) return .{ "not_supported", "nom doesn't show this block" };
+    const why = if (room.typing) "the person may still be typing" else if (room.prompted) "another prompt is showing" else if (room.boxed) "the person has a box open" else return null;
+    return .{ if (revision >= control.conflict_since) "conflict" else "not_supported", why };
 }
 
 pub fn callId(a: std.mem.Allocator, payload: []const u8) ?[]const u8 {
@@ -504,10 +513,10 @@ test "the offer declares every action with a closed schema, whether it repeats, 
     const performed = resolve(typo.action, Args.of(typo.args)) orelse return error.TestNotResolved;
     try testing.expectEqualStrings("up", performed.direction orelse "");
     try testing.expectEqual(@as(?u32, null), performed.amount);
-    const queue = queuedRuns(parsed.arena.allocator(), "{\"client_actions\":[{\"action\":\"client.agents.setup\"},{\"action\":\"pane.resize\",\"args\":{\"direction\":\"up\",\"amount\":\"ten\"}},{\"action\":\"client.host.microphone\",\"args\":{\"host\":\"studio\"}},{\"action\":\"client.host.speaker\"},{\"action\":\"client.tab.goto\",\"args\":{\"index\":2}}]}");
-    try testing.expectEqual(@as(usize, 2), queue.len);
-    try testing.expectEqualStrings("up", queue[0].direction orelse "");
-    try testing.expectEqual(@as(?u32, 2), queue[1].index);
+    const asked = queue(parsed.arena.allocator(), "{\"client_actions\":[{\"action\":\"client.agents.setup\"},{\"action\":\"pane.resize\",\"args\":{\"direction\":\"up\",\"amount\":\"ten\"}},{\"action\":\"client.host.microphone\",\"args\":{\"host\":\"studio\"}},{\"action\":\"client.host.speaker\"},{\"action\":\"client.tab.goto\",\"args\":{\"index\":2}}]}");
+    try testing.expectEqual(@as(usize, 2), asked.len);
+    try testing.expectEqualStrings("up", asked[0].args.direction orelse "");
+    try testing.expectEqual(@as(?u32, 2), asked[1].args.index);
 }
 
 test "a pick prompt parses items given as strings or objects, with their icons, its confirm label and timeout; an input's row and an allow_other pick's Use row say what Enter does; the Forward Port box's Forward row is highlighted over the listed ports it only starts like, a listed port typed whole is even below one it matches as well, a setting's says what its text must be, and text that is no port and matches none gets the sentence; replies encode as rex reads them" {
@@ -534,6 +543,24 @@ test "a pick prompt parses items given as strings or objects, with their icons, 
     );
     defer other.destroy(testing.allocator);
     try testing.expectEqualStrings("Choose Fruit", other.heading("Choose Fruit"));
+    try testing.expect(other.block_id == null);
+    const asked = try Prompt.parse(testing.allocator,
+        \\{"call_id":"9","session_id":"session:01a2bbad-80fa-7759-873a-a9f1bb9fdcd1","block_id":"block:01a2bbad-810b-7244-8c7a-43e15d40e681","action":"com.superlogical.fs.rename","prompt":{"kind":"input","title":"Rename","value":"notes.md","confirm":"Rename"},"timeout_ms":300000}
+    );
+    defer asked.destroy(testing.allocator);
+    try testing.expect(asked.block_id.?.eql(try api.BlockId.parse("block:01a2bbad-810b-7244-8c7a-43e15d40e681")));
+    const Turned = struct { room: Room, revision: u32 = control.conflict_since, code: ?[]const u8 };
+    for ([_]Turned{
+        .{ .room = .{}, .code = null },
+        .{ .room = .{ .shown = false, .boxed = true }, .code = "not_supported" },
+        .{ .room = .{ .typing = true }, .code = "conflict" },
+        .{ .room = .{ .prompted = true, .boxed = true }, .code = "conflict" },
+        .{ .room = .{ .boxed = true }, .code = "conflict" },
+        .{ .room = .{ .boxed = true }, .revision = 64, .code = "not_supported" },
+    }, 0..) |row, i| {
+        errdefer std.debug.print("turned {d}\n", .{i});
+        try testing.expectEqualDeep(row.code, if (turnedAway(row.room, row.revision)) |why| why[0] else null);
+    }
     try testing.expect(offersOther(true, "Man", other.items) and !offersOther(true, "Mango", other.items) and !offersOther(true, "", other.items) and !offersOther(false, "x", other.items));
     const Row = struct { box: Box, typed: []const u8, text: ?[]const u8, submits: []const u8 = "" };
     for ([_]Row{
@@ -547,6 +574,7 @@ test "a pick prompt parses items given as strings or objects, with their icons, 
         .{ .box = .port, .typed = "", .text = null },
         .{ .box = .{ .setting = fixture.rowOf("window.padding_x") }, .typed = "10", .text = "Set to \u{201c}10\u{201d}", .submits = "10" },
         .{ .box = .{ .setting = fixture.rowOf("label") }, .typed = "", .text = "Leave Empty" },
+        .{ .box = .{ .setting = fixture.rowOf("selection.foreground") }, .typed = "", .text = "Leave Empty" },
         .{ .box = .{ .address = .{ .local = false } }, .typed = "studio.lan:7297", .text = "Connect to \u{201c}studio.lan:7297\u{201d}", .submits = "studio.lan:7297" },
     }, 0..) |row, i| {
         errdefer std.debug.print("row {d}\n", .{i});

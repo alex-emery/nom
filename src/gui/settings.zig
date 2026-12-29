@@ -302,20 +302,13 @@ pub const Settings = struct {
         c.adw_navigation_split_view_set_sidebar(@ptrCast(split), side_page);
         c.adw_navigation_split_view_set_content(@ptrCast(split), self.content);
         c.adw_window_set_content(@ptrCast(self.window), split);
-        if (self.listed_count > 0) {
-            self.shown = self.listed[0];
-            c.gtk_list_box_select_row(listBox(self.sidebar), c.gtk_list_box_get_row_at_index(listBox(self.sidebar), 0));
-        }
+        self.shown = self.listed[0];
+        c.gtk_list_box_select_row(listBox(self.sidebar), c.gtk_list_box_get_row_at_index(listBox(self.sidebar), 0));
     }
 
-    /// A page of its rows, grouped as the catalogue orders them; none, and
-    /// the page has no sidebar row.
+    /// A page of its rows, grouped as the catalogue orders them.
     fn addPage(self: *Settings, comptime page: settings.Page) void {
-        comptime var any = false;
-        inline for (settings.rows) |row| if (row.page == page) {
-            any = true;
-        };
-        if (!any) return;
+        @setEvalBranchQuota(100_000);
         const prefs = c.adw_preferences_page_new().?;
         var group: ?*c.GtkWidget = null;
         var last: []const u8 = "";
@@ -329,7 +322,7 @@ pub const Settings = struct {
             const widget = self.makeRow(row, i);
             self.widgets[i] = widget;
             c.adw_preferences_group_add(@ptrCast(group.?), widget);
-            if (comptime settings.checked(row)) {
+            if (comptime settings.kindOf(row) == .text or settings.kindOf(row) == .color) {
                 const problem = problemLabel(false);
                 c.gtk_widget_set_margin_top(problem, 6);
                 c.adw_preferences_group_add(@ptrCast(group.?), problem);
@@ -660,7 +653,7 @@ pub const Settings = struct {
     }
 
     fn showText(w: *c.GtkWidget, text: [:0]const u8) void {
-        if (unapplied(w) or std.mem.eql(u8, g.editableText(w), text)) return;
+        if (unapplied(w) or c.gtk_widget_has_css_class(w, "error") != 0 or std.mem.eql(u8, g.editableText(w), text)) return;
         c.gtk_editable_set_text(@ptrCast(w), text.ptr);
         const entry: *c.AdwEntryRow = @ptrCast(w);
         c.adw_entry_row_set_show_apply_button(entry, 0);
@@ -715,19 +708,17 @@ pub const Settings = struct {
                 return 1;
             }
 
-            /// An entry's text goes to the parser as typed: strings and colours
-            /// quoted, the rest as they are, and empty puts the setting back at its default.
             fn applied(obj: *c.GObject, data: ?*anyopaque) callconv(.c) void {
                 const s = self(data) orelse return;
                 const T = config.Value(row.key);
                 const typed = std.mem.trim(u8, g.editableText(obj), " \t");
-                const folder = comptime std.mem.eql(u8, row.key, "terminal.default_folder");
                 if (T == ?[]const [:0]const u8 and typed.len > 0) return split(s, typed);
-                if (folder and typed.len > 0) return lookUp(s, typed);
+                if (comptime std.mem.eql(u8, row.key, "terminal.default_folder")) if (typed.len > 0) return lookUp(s, typed);
+                if (comptime !settings.checked(row)) if (settings.problem(i, typed)) |why| return refuse(s, why);
                 var arena = std.heap.ArenaAllocator.init(s.win.alloc);
                 defer arena.deinit();
                 s.win.commitText(row.key, settings.written(arena.allocator(), row.key, typed) catch return);
-                if (folder) s.refresh();
+                if (typed.len == 0) s.refresh();
             }
 
             fn split(s: *Settings, typed: []const u8) void {

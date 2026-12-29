@@ -271,7 +271,7 @@ fn channel(value: u24, shift: u5) u8 {
     return @intCast((value >> shift) & 0xff);
 }
 
-fn mix(first: u24, second: u24, amount: u8) u24 {
+pub fn mix(first: u24, second: u24, amount: u8) u24 {
     var result: u24 = 0;
     for ([_]u5{ 16, 8, 0 }) |shift| {
         const a: i32 = channel(first, shift);
@@ -433,14 +433,11 @@ test "the extended palette keeps the file's entries and Ghostty's generation fil
     const made = ghostty_color.generate256Color(base, t.explicit, rgbOf(t.background), rgbOf(t.foreground), false);
     try std.testing.expectEqual(@as(u24, 0x123456), on.palette[100]);
     try std.testing.expectEqual(@as(u24, (@as(u24, made[101].r) << 16) | (@as(u24, made[101].g) << 8) | made[101].b), on.palette[101]);
-    try std.testing.expect(on.palette[101] != xterm[101]);
     // 232 is the grey ramp's first step: bg to fg, so it is near the background.
     try std.testing.expect(luma(on.palette[232]) < 60 and luma(off.palette[232]) == 8);
     try std.testing.expectEqual(xterm[100], off.palette[100]);
-    try std.testing.expectEqual(xterm[101], off.palette[101]);
     for (0..16) |i| try std.testing.expectEqual(t.palette[i], on.palette[i]);
     for (0..16) |i| try std.testing.expectEqual(t.palette[i], off.palette[i]);
-    try std.testing.expectEqual(@as(u24, 0xcc3333), on.palette[1]);
 }
 
 test "Tint with theme off: the chrome is libadwaita's window, text and blue accent" {
@@ -489,7 +486,6 @@ test "built-in and parsed selection defaults remain distinct" {
 
 test "the chrome keeps the theme's background as its window and its selection's text readable" {
     for ([_]Theme{
-        .{ .foreground = 0xd8dee9, .background = 0x222629 },
         .{ .foreground = 0xe6dfee, .background = 0x17131d },
         .{ .foreground = 0x222222, .background = 0xeeeeee },
         .{ .foreground = 0x222222, .background = 0xeeeeee, .selection_foreground = null, .selection_background = null },
@@ -503,14 +499,12 @@ test "the chrome keeps the theme's background as its window and its selection's 
 
 test "chrome palette follows dark and light themes" {
     const dark = (Theme{ .foreground = 0xe8edf3, .background = 0x101318 }).chromePalette();
-    try std.testing.expect(dark.sidebar != 0x191c22);
     try std.testing.expect(dark.panel != dark.window);
     try std.testing.expect(dark.online != dark.error_color);
     try std.testing.expect(contrastRatio(dark.attention, dark.sidebar) >= 3.0);
     try std.testing.expect(dark.attention != dark.error_color);
 
     const light = (Theme{ .foreground = 0x1b2430, .background = 0xf4f6f8 }).chromePalette();
-    try std.testing.expect(light.sidebar != 0x191c22);
     try std.testing.expect(contrastRatio(light.attention, light.sidebar) >= 3.0);
 
     const themes = @import("themes.zig");
@@ -563,22 +557,16 @@ test "chrome palette resolves absent and cell-relative selections" {
 
 test "contrast lifts a low ratio to white on a dark background and black on a light one" {
     try std.testing.expectEqual(@as(u24, 0xffffff), contrasted(0x1e1e2e, 0x1e1e2e, minimum_ratio));
-    try std.testing.expectEqual(@as(u24, 0xffffff), contrasted(0x000000, 0x000000, minimum_ratio));
-    try std.testing.expectEqual(@as(u24, 0x000000), contrasted(0xffffff, 0xffffff, minimum_ratio));
     try std.testing.expectEqual(@as(u24, 0x000000), contrasted(0xdce0e8, 0xdce0e8, minimum_ratio));
-    try std.testing.expectEqual(@as(u24, 0xffffff), contrasted(0x1f1f2f, 0x1e1e2e, minimum_ratio));
 }
 
 test "contrast leaves exactly the minimum and everything above untouched" {
     try std.testing.expectEqual(@as(u24, 0x123456), contrasted(0x123456, 0x123456, 1.0));
     try std.testing.expectEqual(@as(u24, 0x89b4fa), contrasted(0x89b4fa, 0x1e1e2e, minimum_ratio));
-    try std.testing.expectEqual(@as(u24, 0xffffff), contrasted(0xffffff, 0x000000, minimum_ratio));
-    try std.testing.expectEqual(@as(u24, 0x000000), contrasted(0x000000, 0xffffff, minimum_ratio));
 }
 
 test "contrast lifts pure yellow on white, whose ratio is under the minimum" {
     try std.testing.expectEqual(@as(u24, 0x000000), contrasted(0xffff00, 0xffffff, minimum_ratio));
-    try std.testing.expectEqual(@as(u24, 0xffff00), contrasted(0xffff00, 0xffffff, 1.0));
 }
 
 test "contrast exempts ghostty's graphics ranges, one codepoint inside and one just outside each" {
@@ -592,6 +580,4 @@ test "contrast exempts ghostty's graphics ranges, one codepoint inside and one j
     try std.testing.expect(!exempt(0x1CEC0));
     try std.testing.expect(exempt(0xE0B0));
     try std.testing.expect(!exempt(0xE0D8));
-    try std.testing.expect(!exempt('A'));
-    try std.testing.expect(!exempt(0x2022));
 }

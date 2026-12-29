@@ -24,6 +24,8 @@ const Style = @import("style.zig").Style;
 const theme = @import("../desk/theme.zig");
 const test_rig = @import("test_rig.zig");
 const colourOf = @import("toast_display_test.zig").colourOf;
+const mixed = @import("pane_display_test.zig").mixed;
+const rowAt = @import("transfer_display_test.zig").rowAt;
 const modifiers_mod = @import("modifiers.zig");
 const hover = @import("../desk/hover.zig");
 const popover = @import("popover.zig");
@@ -416,15 +418,6 @@ const Look = struct {
     }
 };
 
-fn halfway(first: u24, second: u24) u24 {
-    var out: u24 = 0;
-    for ([_]u5{ 16, 8, 0 }) |shift| {
-        const sum: u24 = ((first >> shift) & 0xff) + ((second >> shift) & 0xff);
-        out |= (sum / 2) << shift;
-    }
-    return out;
-}
-
 const Loop = struct {
     side: *Sidebar,
     marquee: *sidebar.Marquee,
@@ -581,13 +574,9 @@ fn rowOf(side: *Sidebar, row: rows.Row) *c.GtkWidget {
     return side.cells.get(row.key).?.row;
 }
 
-fn rowAt(side: *Sidebar, i: usize) ?*c.GtkWidget {
-    return @ptrCast(c.gtk_list_box_get_row_at_index(@ptrCast(side.list), @intCast(i)));
-}
-
 fn expectRows(side: *Sidebar, n: usize) !void {
-    try testing.expect(rowAt(side, n - 1) != null);
-    try testing.expect(rowAt(side, n) == null);
+    try testing.expect(rowAt(side.list, n - 1) != null);
+    try testing.expect(rowAt(side.list, n) == null);
 }
 
 fn shut(side: *Sidebar, row: rows.Row) bool {
@@ -598,7 +587,7 @@ const Listed = struct {
     side: *Sidebar,
     n: usize,
     fn reached(s: Listed) bool {
-        return rowAt(s.side, s.n) == null;
+        return rowAt(s.side.list, s.n) == null;
     }
 };
 
@@ -637,9 +626,9 @@ fn rowsTravel(window: *c.GtkWidget, side: *Sidebar, palette: *const theme.Chrome
 
     const closing = rowOf(side, tests);
     side.update(.{ .rows = &two_closed, .scope = 1 }, .empty, palette);
-    try testing.expectEqual(closing, rowAt(side, 2).?);
-    try testing.expectEqual(rowOf(side, build), rowAt(side, 3).?);
-    try testing.expectEqual(rowOf(side, logs), rowAt(side, 4).?);
+    try testing.expectEqual(closing, rowAt(side.list, 2).?);
+    try testing.expectEqual(rowOf(side, build), rowAt(side.list, 3).?);
+    try testing.expectEqual(rowOf(side, logs), rowAt(side.list, 4).?);
     try testing.expectEqual(@as(c_uint, c.GTK_OVERFLOW_HIDDEN), c.gtk_widget_get_overflow(reveal));
     try testing.expect(!side.focusRow(tests.key));
     try test_pointer.spinUntil(Height{ .row = closing, .above = 0, .below = full }, Height.reached);
@@ -647,7 +636,7 @@ fn rowsTravel(window: *c.GtkWidget, side: *Sidebar, palette: *const theme.Chrome
 
     side.update(.{ .rows = &tab_rows, .scope = 1 }, .empty, palette);
     const opening = rowOf(side, tests);
-    try testing.expectEqual(opening, rowAt(side, 2).?);
+    try testing.expectEqual(opening, rowAt(side.list, 2).?);
     try testing.expect(shut(side, tests));
     try test_pointer.spinUntil(Height{ .row = opening, .above = 0, .below = full }, Height.reached);
     try test_pointer.spinUntil(Height{ .row = opening, .above = full - 1, .below = full + 1 }, Height.reached);
@@ -656,7 +645,7 @@ fn rowsTravel(window: *c.GtkWidget, side: *Sidebar, palette: *const theme.Chrome
     try test_pointer.spinUntil(Height{ .row = opening, .above = 0, .below = full }, Height.reached);
     side.update(.{ .rows = &tab_rows, .scope = 1 }, .empty, palette);
     try testing.expectEqual(opening, rowOf(side, tests));
-    try testing.expectEqual(opening, rowAt(side, 2).?);
+    try testing.expectEqual(opening, rowAt(side.list, 2).?);
     try test_pointer.spinUntil(Height{ .row = opening, .above = full - 1, .below = full + 1 }, Height.reached);
     try expectRows(side, tab_rows.len);
 
@@ -664,18 +653,18 @@ fn rowsTravel(window: *c.GtkWidget, side: *Sidebar, palette: *const theme.Chrome
     shown_tests[2].shown = true;
     side.update(.{ .rows = &shown_tests, .scope = 1 }, .empty, palette);
     side.update(.{ .rows = &one_replaced, .scope = 1 }, .empty, palette);
-    try testing.expectEqual(opening, rowAt(side, 2).?);
-    try testing.expectEqual(rowOf(side, lint), rowAt(side, 3).?);
+    try testing.expectEqual(opening, rowAt(side.list, 2).?);
+    try testing.expectEqual(rowOf(side, lint), rowAt(side.list, 3).?);
     try testing.expect(c.gtk_widget_has_css_class(opening, "nom-row-shown") == 0);
     try test_pointer.spinUntil(Listed{ .side = side, .n = tab_rows.len }, Listed.reached);
-    try testing.expectEqual(rowOf(side, lint), rowAt(side, 2).?);
+    try testing.expectEqual(rowOf(side, lint), rowAt(side.list, 2).?);
     try test_pointer.spinUntil(Height{ .row = rowOf(side, lint), .above = full - 1, .below = full + 1 }, Height.reached);
 
     c.gtk_revealer_set_transition_duration(revealer, 60_000);
     const lint_closed = tab_rows[0..2].* ++ tab_rows[3..].*;
     const held = rowOf(side, lint);
     side.update(.{ .rows = &lint_closed, .scope = 1 }, .empty, palette);
-    try testing.expectEqual(held, rowAt(side, 2).?);
+    try testing.expectEqual(held, rowAt(side.list, 2).?);
     try test_rig.framesPainted(window);
     try pointer.moveOnto(held);
     try pointer.press();
@@ -771,7 +760,7 @@ fn rowsTravel(window: *c.GtkWidget, side: *Sidebar, palette: *const theme.Chrome
 
     side.update(.{ .rows = many[0..1], .scope = 3 }, .empty, palette);
     try expectRows(side, many.len);
-    for (many[1..], 1..) |row, at| try testing.expectEqual(rowOf(side, row), rowAt(side, at).?);
+    for (many[1..], 1..) |row, at| try testing.expectEqual(rowOf(side, row), rowAt(side.list, at).?);
     try test_pointer.spinUntil(Listed{ .side = side, .n = 1 }, Listed.reached);
     try test_rig.restsOn(window, frames);
 
@@ -811,8 +800,11 @@ test "sidebar rows share one lead and one end column, a title runs on into an en
     var style = Style.init(window);
     var css_errors: u32 = 0;
     g.connect(style.provider, "parsing-error", &cssError, &css_errors);
-    style.apply(.{}, 14, .{ .rgb = 0x3584e4, .percent = 100 }, 150);
-    style.apply(.{}, 14, .{ .rgb = 0x3584e4, .percent = 100 }, 0);
+    const plain: theme.Theme = .{};
+    var chrome: Style.Look = .{ .palette = plain.chromePalette(), .terminal = plain.background, .sidebar_px = 14, .highlight = .{ .rgb = 0x3584e4, .percent = 100 }, .inactive_content = 70, .inactive_surface = 70, .motion_ms = 150 };
+    style.apply(chrome);
+    chrome.motion_ms = 0;
+    style.apply(chrome);
     c.gtk_window_set_default_size(@ptrCast(window), 260, 640);
     c.gtk_window_set_child(@ptrCast(window), side.root);
     const palette = style.last.?.palette;
@@ -902,7 +894,7 @@ test "sidebar rows share one lead and one end column, a title runs on into an en
         look.row(frame, "a row with the keyboard", cells[working_row].row, palette.accent, palette.sidebar);
         look.row(frame, "the shown row with the keyboard", cells[shown_row].row, palette.accent, palette.raised);
         look.tile(frame, "the agent's tile", cells[agent_row].lead.?, 0xc8683f);
-        look.tile(frame, "the agent's tile on a host that is down", cells[stale_row].lead.?, halfway(0xc8683f, palette.sidebar));
+        look.tile(frame, "the agent's tile on a host that is down", cells[stale_row].lead.?, mixed(0xc8683f, palette.sidebar, 50));
     }
     for ([_]usize{ agent_row, working_row, shown_row }) |i| c.gtk_widget_unset_state_flags(cells[i].row, c.GTK_STATE_FLAG_PRELIGHT | c.GTK_STATE_FLAG_FOCUSED | c.GTK_STATE_FLAG_FOCUS_VISIBLE);
     {
@@ -931,7 +923,6 @@ test "sidebar rows share one lead and one end column, a title runs on into an en
     long_loop.check(&verdict, "tab's message");
     verdict.check(16, c.gtk_test_accessible_has_role(@ptrCast(long_turns.message.second_copy), c.GTK_ACCESSIBLE_ROLE_NONE) != 0, "a screen reader is told a tab message's second copy", .{});
 
-    long_turns.turn = null;
     short_turns.turn = null;
     const start = long_loop.begin(0);
     long_turns.turn = null;
@@ -1123,7 +1114,6 @@ test "sidebar rows share one lead and one end column, a title runs on into an en
     verdict.check(16, c.pango_layout_is_ellipsized(c.gtk_label_get_layout(@ptrCast(cut.text))) != 0, "a message that may not scroll isn't cut", .{});
     verdict.check(16, c.gtk_widget_get_visible(cut.second_copy) == 0, "a message that may not scroll shows its second copy", .{});
     verdict.check(16, c.gtk_widget_get_visible(short.second_copy) == 0, "a message that fits shows its second copy", .{});
-    verdict.check(16, c.gtk_test_accessible_has_role(@ptrCast(looping.second_copy), c.GTK_ACCESSIBLE_ROLE_NONE) != 0, "a screen reader is told the second copy", .{});
     const message = Box.of(looping.view, root);
     const under_pointer = c.gtk_widget_pick(root, message.x + message.w / 2, message.y + message.h / 2, c.GTK_PICK_DEFAULT);
     verdict.check(16, under_pointer == items[scrolling_item].chip.?, "the message takes the pointer, and a trackpad's scroll with it, from the list", .{});

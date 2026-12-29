@@ -568,7 +568,10 @@ pub const fixture =
     \\{"keys":["escape"],"action":"client.tab.previous","mode":"pick","source":"init.lua:19"},
     \\{"keys":["ctrl+shift+/"],"action":"client.sidebar.toggle","source":"nom-defaults"},
     \\{"keys":["ctrl+shift+="],"action":"client.font.increase","source":"nom-defaults"},
-    \\{"keys":["ctrl+shift+t"],"action":"client.tab.new","source":"nom-defaults"}],
+    \\{"keys":["ctrl+shift+t"],"action":"client.tab.new","source":"nom-defaults"},
+    \\{"keys":["ctrl+U"],"action":"com.superlogical.terminal.clear","block_type":"com.superlogical.terminal","source":"init.lua:20"},
+    \\{"keys":["ctrl+shift+u","x"],"action":"pane.zoom","source":"init.lua:21"}],
+    \\"actions":[{"name":"com.superlogical.terminal.clear"}],
     \\"modes":[{"name":"pick","exclusive":false},{"name":"resize","exclusive":true},{"name":"view","exclusive":false,"blocked":[["ctrl+shift+/"]]}],
     \\"config":{"path":"/x/init.lua","exists":true,"generation":1,"instance_id":"i","hash":""}}
 ;

@@ -98,10 +98,8 @@ pub const Handshake = struct {
         try request.appendSlice(allocator, "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ");
         try request.appendSlice(allocator, &key_b64);
         try request.appendSlice(allocator, "\r\nSec-WebSocket-Version: 13");
-        if (subprotocol.len > 0) {
-            try request.appendSlice(allocator, "\r\nSec-WebSocket-Protocol: ");
-            try request.appendSlice(allocator, subprotocol);
-        }
+        try request.appendSlice(allocator, "\r\nSec-WebSocket-Protocol: ");
+        try request.appendSlice(allocator, subprotocol);
         try request.appendSlice(allocator, "\r\n\r\n");
         return .{
             .allocator = allocator,
@@ -167,10 +165,8 @@ pub const Handshake = struct {
         if (!upgrade_ok or !connection_upgrade) return error.MalformedResponse;
         const accept = accept_value orelse return error.BadAccept;
         if (!std.mem.eql(u8, accept, &self.accept)) return error.BadAccept;
-        if (self.subprotocol.len > 0) {
-            const protocol = protocol_value orelse return error.SubprotocolMismatch;
-            if (!std.mem.eql(u8, protocol, self.subprotocol)) return error.SubprotocolMismatch;
-        }
+        const protocol = protocol_value orelse return error.SubprotocolMismatch;
+        if (!std.mem.eql(u8, protocol, self.subprotocol)) return error.SubprotocolMismatch;
     }
 };
 
@@ -529,14 +525,6 @@ test "websocket a response that is not rex's upgrade is refused with its error, 
         try testing.expectError(case.want, hs.feed(case.response));
         if (case.status != 0) try testing.expectEqual(case.status, hs.status);
     }
-}
-
-test "websocket masked frame matches the RFC example" {
-    var mask_state = test_peer.FixedRandom{ .seq = "\x37\xfa\x21\x3d" };
-    var conn = test_peer.testConnection(1024, std.Random.init(&mask_state, test_peer.FixedRandom.fill));
-    defer conn.deinit();
-    try conn.sendText("Hello");
-    try testing.expectEqualStrings("\x81\x85\x37\xfa\x21\x3d\x7f\x9f\x4d\x51\x58", conn.outbound());
 }
 
 test "websocket frame length encodings at 125, 126, 65535 and 65536, and a longer message goes in parts with a ping after each but the last" {

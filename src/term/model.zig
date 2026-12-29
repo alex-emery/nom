@@ -4,7 +4,6 @@ pub const cols = 80;
 pub const rows = 24;
 pub const max_view_cells = 256 * 1024;
 
-pub const max_rows = std.math.maxInt(u16);
 pub fn validGeometry(c: u16, r: u16) bool {
     return c > 0 and r > 0 and @as(usize, c) * r <= max_view_cells;
 }
@@ -34,22 +33,25 @@ pub const Color = union(enum) {
     rgb: u24,
     palette: u8,
 };
-pub const CellFlags = packed struct(u8) {
+pub const Underline = enum(u3) { none, single, double, curly, dotted, dashed };
+pub const CellFlags = packed struct(u16) {
     bold: bool = false,
     italic: bool = false,
-    underline: bool = false,
+    underline: Underline = .none,
     inverse: bool = false,
     faint: bool = false,
     strike: bool = false,
     invisible: bool = false,
-    _: u1 = 0,
+    _: u7 = 0,
 };
+pub const longest_emoji_bytes = 35;
 pub const Cell = struct {
-    bytes: [32]u8 = @splat(0),
+    bytes: [longest_emoji_bytes]u8 = @splat(0),
     len: u8 = 1,
     width: u8 = 1,
     fg: Color = .default,
     bg: Color = .default,
+    underline_color: Color = .default,
     flags: CellFlags = .{},
     pub fn text(self: *const Cell) []const u8 {
         return self.bytes[0..self.len];
@@ -138,8 +140,6 @@ pub const Viewport = struct {
     /// DECSET 1007: the wheel is arrow keys in the alternate screen.
     alt_scroll: bool = true,
     selection: ?SelectionRange = null,
-    buffer_start: u32 = 0,
-    buffer_len: u32 = rows,
     buffer_cells: []Cell = &.{},
     hyperlinks: []HyperlinkSpan = &.{},
     hyperlink_count: usize = 0,
@@ -156,8 +156,8 @@ pub const Viewport = struct {
     pub fn init(a: std.mem.Allocator, metadata: Viewport) !Viewport {
         var result = metadata;
         errdefer result.deinit();
-        try result.ensureStorage(a, @as(usize, metadata.buffer_len) * metadata.cols, metadata.buffer_len);
-        @memset(result.buffer_cells, .{ .bytes = .{' '} ++ @as([31]u8, @splat(0)) });
+        try result.ensureStorage(a, @as(usize, metadata.rows) * metadata.cols);
+        @memset(result.buffer_cells, .{ .bytes = .{' '} ++ @as([longest_emoji_bytes - 1]u8, @splat(0)) });
         return result;
     }
     pub fn deinit(self: *Viewport) void {
@@ -175,8 +175,8 @@ pub const Viewport = struct {
         self.hyperlink_count = 0;
         self.allocator = null;
     }
-    fn ensureStorage(self: *Viewport, a: std.mem.Allocator, cells: usize, refs: usize) !void {
-        if (cells > max_view_cells or refs > max_rows) return error.InvalidViewport;
+    fn ensureStorage(self: *Viewport, a: std.mem.Allocator, cells: usize) !void {
+        if (cells > max_view_cells) return error.InvalidViewport;
         self.allocator = self.allocator orelse a;
         const owner = self.allocator.?;
         if (self.buffer_cells.len < cells) self.buffer_cells = try owner.realloc(self.buffer_cells, cells);
@@ -187,8 +187,7 @@ pub const Viewport = struct {
         if (self.hyperlinks.len < count) self.hyperlinks = try self.allocator.?.realloc(self.hyperlinks, count);
     }
     pub fn visibleCells(self: *const Viewport) []const Cell {
-        const start = (self.visible_offset - self.buffer_start) * self.cols;
-        return self.buffer_cells[start..][0 .. @as(usize, self.rows) * self.cols];
+        return self.buffer_cells[0 .. @as(usize, self.rows) * self.cols];
     }
 };
 pub fn safeText(text: []const u8) bool {

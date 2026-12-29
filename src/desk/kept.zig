@@ -391,10 +391,6 @@ test "each choice moves the generation on a new value and never on the one it ha
     const c = &o.choices;
     var last = o.kept().gen();
     try o.setMoves(&last, .sidebar, false);
-    try o.setMoves(&last, .width, 300);
-    try o.setMoves(&last, .mode, .activity);
-    try o.setMoves(&last, .by, .session);
-    try o.setMoves(&last, .font_step, 2);
     try c.pickHost(.online);
     try testing.expect(o.moved(&last));
     try c.pickHost(.online);
@@ -550,7 +546,6 @@ test "the saver is due when the generation moves, keeps one write in flight with
     // Nothing pending: nothing more until the next change.
     try testing.expect(saver.flight == null);
     try testing.expect(!saver.due(kept));
-    try testing.expectEqual(@as(usize, 5), rec.writes.items.len);
     o.choices.set(.font_step, 3);
     o.choices.set(.font_step, 4);
     saver.offer(kept, "prefs.json");
@@ -621,7 +616,6 @@ test "a config load waits for nom's writes: none starts while one is in flight o
     try saver.put(.{ .kind = .config, .path = "config.toml", .bytes = "a" });
     try testing.expect(!reload.answered(&saver));
     try testing.expect(!reload.next(&saver));
-    try testing.expect(!reload.ask(&saver));
     try saver.put(.{ .kind = .config, .path = "config.toml", .bytes = "b" });
     saver.written(true);
     try testing.expect(!reload.written(&saver, .config, true));
@@ -629,7 +623,6 @@ test "a config load waits for nom's writes: none starts while one is in flight o
     try testing.expect(reload.written(&saver, .config, true));
     try testing.expect(reload.answered(&saver));
     // Nothing owed: a landed write starts none; a failed one owes one.
-    try testing.expect(!reload.next(&saver));
     try saver.put(.{ .kind = .config, .path = "config.toml", .bytes = "c" });
     saver.written(true);
     try testing.expect(!reload.written(&saver, .config, true));

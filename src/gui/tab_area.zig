@@ -801,6 +801,7 @@ pub const TabArea = struct {
             const text = std.fmt.bufPrintSentinel(&buf, "{s}", .{if (b.flavor.len > 0) b.flavor else b.creator_name}, 0) catch "";
             const label = c.gtk_label_new(text.ptr).?;
             c.gtk_widget_add_css_class(label, "dim-label");
+            c.gtk_widget_add_css_class(root, "nom-pane-label");
             c.gtk_widget_set_vexpand(label, 1);
             break :blk label;
         };
@@ -921,13 +922,8 @@ pub const TabArea = struct {
         self.grab();
     }
 
-    /// Fade Inactive Panes, Highlight Active Pane Edges and Pane Style, which
-    /// the style draws from these classes, and what the panes' other settings
-    /// and the animation style change on screen.
     pub fn look(self: *TabArea, animation_ms: u32) void {
         const p = self.cfg.panes;
-        g.setClass(self.overlay, "nom-fade-surface", p.fade == .surface or p.fade == .both);
-        g.setClass(self.overlay, "nom-fade-content", p.fade == .content or p.fade == .both);
         g.setClass(self.overlay, "nom-fade-window", p.fade_inactive_window);
         g.setClass(self.overlay, "nom-highlight", p.highlight);
         self.margins();

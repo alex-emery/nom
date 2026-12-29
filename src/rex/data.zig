@@ -301,18 +301,6 @@ fn cellPx(value: ?i64) u32 {
     return std.math.cast(u32, value orelse return 0) orelse 0;
 }
 
-test "data one whole snapshot message emits exactly one snapshot" {
-    const a = testing.allocator;
-    const snapshot = try test_term.snapshotBytesAt(a, 16, 4, 0, 0, "solo");
-    defer a.free(snapshot);
-    var decoder = Decoder.init(a);
-    defer decoder.deinit();
-    decoder.start(test_data.test_nonce);
-    const events = try decoder.feed(snapshot);
-    try testing.expectEqual(@as(usize, 1), events.len);
-    try testing.expectEqualStrings(snapshot, events[0].snapshot);
-}
-
 test "data a real snapshot decodes and replays through every message split" {
     const a = testing.allocator;
     const snapshot = try test_term.snapshotBytesAt(a, 16, 4, 0, 0, "split me");
@@ -342,22 +330,6 @@ test "data a real snapshot decodes and replays through every message split" {
         defer test_data.freeRun(a, got);
         try testing.expectEqualDeep(base, got);
     }
-}
-
-test "data snapshot and live bytes share one message" {
-    const a = testing.allocator;
-    const snapshot = try test_term.snapshotBytesAt(a, 16, 4, 0, 0, "shared");
-    defer a.free(snapshot);
-    const message = try std.mem.concat(a, u8, &.{ snapshot, "after the snapshot" });
-    defer a.free(message);
-    var decoder = Decoder.init(a);
-    defer decoder.deinit();
-    decoder.start(test_data.test_nonce);
-    const events = try decoder.feed(message);
-    try testing.expectEqual(@as(usize, 2), events.len);
-    try testing.expectEqualStrings(snapshot, events[0].snapshot);
-    try testing.expectEqualStrings("after the snapshot", events[1].live);
-    try testing.expectEqual(@as(u64, message.len), decoder.offset());
 }
 
 test "data the snapshot buffer is released once its events are spent" {

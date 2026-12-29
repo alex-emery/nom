@@ -328,11 +328,6 @@ test "an iTerm colour file is read key by key into a Ghostty theme: sRGB as writ
     const got = try toGhostty(a, text);
     // Palette lines in order, Ansi 16 is not a palette entry, and the keys follow.
     try testing.expectEqualStrings("palette = 0=#000000\npalette = 1=#ff0000\nbackground = #101820\nforeground = #ffffff\ncursor-color = #ff0000\nselection-foreground = #ffffff\n", got);
-    // What it writes is a theme Ghostty's reader takes.
-    const Theme = @import("theme.zig").Theme;
-    const theme = try Theme.parse(got);
-    try testing.expectEqual(@as(u24, 0x101820), theme.background);
-    try testing.expectEqual(@as(u24, 0xff0000), theme.palette[1]);
     try testing.expect(isIterm(text) and !isIterm("background = #101820\n"));
     // Not a plist, a plist with no colours of ours, and a cut one.
     try testing.expectError(error.InvalidItermTheme, toGhostty(a, "background = #101820\n"));

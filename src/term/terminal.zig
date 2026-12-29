@@ -3,7 +3,6 @@ const std = @import("std");
 const ghostty = @import("ghostty-vt");
 pub const snapshot = ghostty.snapshot;
 const presentation = @import("presentation.zig");
-const terminal_stream = @import("stream.zig");
 pub const continuation_max_bytes: usize = 64 * 1024;
 const Find = @import("find.zig").Find;
 const copy_mode = @import("copy_mode.zig");
@@ -34,7 +33,7 @@ pub fn usePngDecoder() void {
 }
 
 const ClientHandler = struct {
-    base: terminal_stream.Handler,
+    base: ghostty.TerminalStream.Handler,
     owner: *ClientTerminal,
     pub fn deinit(self: *ClientHandler) void {
         self.base.deinit();
@@ -325,7 +324,6 @@ pub const ClientTerminal = struct {
         errdefer out.deinit();
         formatter.format(&out.writer) catch return error.OutOfMemory;
         if (out.written().len == 0) return error.NoSelection;
-        if (!@import("keys.zig").validClipboardText(out.written())) return error.InvalidText;
         return out.toOwnedSlice();
     }
 
@@ -374,11 +372,11 @@ pub const ClientTerminal = struct {
         if (pending.len > continuation_max_bytes) return error.ContinuationLimitExceeded;
         const self = try allocator.create(ClientTerminal);
         self.* = .{ .allocator = allocator, .engine = decoded.toOwned(), .stream = undefined };
-        var handler = terminal_stream.Handler.init(&self.engine);
-        handler.terminal.effects = .readonly;
+        var handler = ghostty.TerminalStream.Handler.init(&self.engine);
+        handler.effects = .readonly;
         self.stream = .init(.{ .allocator = allocator, .handler = .{ .base = handler, .owner = self }, .continuation_max_bytes = continuation_max_bytes });
         errdefer self.deinit();
-        self.stream.handler.base.terminal.apc_handler.max_bytes.put(.kitty, kitty_apc_limit);
+        self.stream.handler.base.apc_handler.max_bytes.put(.kitty, kitty_apc_limit);
         self.stream.nextSlice(pending);
         try self.checkSemanticFailure();
         const exported = try allocator.alloc(u8, pending.len);
@@ -412,7 +410,7 @@ pub const ClientTerminal = struct {
     fn refreshCache(self: *ClientTerminal) !void {
         try self.checkSemanticFailure();
         if (!model.validGeometry(self.engine.cols, self.engine.rows)) {
-            self.stream.handler.base.terminal.semantic_failure = true;
+            self.stream.handler.base.semantic_failure = true;
             return error.InvalidViewport;
         }
         try self.render_cache.update(self);
@@ -420,7 +418,7 @@ pub const ClientTerminal = struct {
 
     pub fn applyServerGeometry(self: *ClientTerminal, cols: u16, rows: u16, cell_width_px: u32, cell_height_px: u32) !void {
         try self.checkSemanticFailure();
-        errdefer self.stream.handler.base.terminal.semantic_failure = true;
+        errdefer self.stream.handler.base.semantic_failure = true;
         const bar = self.engine.screens.active.pages.scrollbar();
         const distance = bar.total -| bar.len -| bar.offset;
         if (distance > 0) self.engine.scrollViewport(.bottom);
@@ -429,8 +427,7 @@ pub const ClientTerminal = struct {
         else
             null;
         if (rows < self.engine.rows or cols != self.engine.cols) self.liftOwnPins();
-        if (terminal_stream.addRowsFirst(&self.engine, cols, rows)) try self.stream.handler.base.terminal.resize(.{ .cols = self.engine.cols, .rows = rows });
-        try self.stream.handler.base.terminal.resize(.{ .cols = cols, .rows = rows, .cell_size_px = cell_size_px });
+        try self.stream.handler.base.resize(.{ .cols = cols, .rows = rows, .cell_size_px = cell_size_px });
         if (distance > 0) self.engine.scrollViewport(.{ .delta = -@as(isize, @intCast(@min(distance, std.math.maxInt(isize)))) });
         try self.checkSemanticFailure();
         try self.refreshCache();
@@ -442,7 +439,7 @@ pub const ClientTerminal = struct {
     }
 
     pub fn checkSemanticFailure(self: *const ClientTerminal) !void {
-        if (self.stream.handler.base.terminal.semantic_failure) return error.ClientTerminalSemanticFailure;
+        if (self.stream.handler.base.semantic_failure) return error.ClientTerminalSemanticFailure;
     }
 };
 
@@ -459,7 +456,7 @@ pub fn tailHash(text: []const u8, rows: usize) u64 {
     return std.hash.Wyhash.hash(0, body[start..]);
 }
 
-test "client terminal owns snapshot after encoded bytes freed and resumes UTF8 and CSI exactly once" {
+test "client terminal owns snapshot after encoded bytes freed and resumes UTF8 and CSI exactly once, and an emoji that is text by default takes two columns with a skin tone, live and from a snapshot" {
     const a = std.testing.allocator;
     for ([_]struct { prefix: []const u8, pending: []const u8, suffix: []const u8, text: []const u8, bold: bool }{
         .{ .prefix = "A\xf0\x9f", .pending = "\xf0\x9f", .suffix = "\x98\x84Z", .text = "A😄Z", .bold = false },
@@ -485,6 +482,24 @@ test "client terminal owns snapshot after encoded bytes freed and resumes UTF8 a
         try std.testing.expectEqual(fixture.bold, view.visibleCells()[1].flags.bold);
         try std.testing.expect(client.stream.ground());
     }
+    const clusters_on = "\x1b[?2027h";
+    for ([_][]const u8{ "\u{261d}", "\u{26f9}", "\u{270c}", "\u{270d}", "\u{1f3cb}", "\u{1f3cc}", "\u{1f574}", "\u{1f575}", "\u{1f590}" }) |base| {
+        errdefer std.debug.print("{s} with a skin tone\n", .{base});
+        const toned = try std.mem.concat(a, u8, &.{ clusters_on, base, "\u{1f3fd}" });
+        defer a.free(toned);
+        const live = try test_term.clientAt(a, 16, 4, 0, 0, clusters_on);
+        defer live.deinit();
+        try live.feedVT(toned[clusters_on.len..]);
+        const late = try test_term.clientAt(a, 16, 4, 0, 0, toned);
+        defer late.deinit();
+        for ([_]*ClientTerminal{ live, late }) |client| {
+            var view = try client.frame();
+            defer view.deinit();
+            try std.testing.expectEqualStrings(toned[clusters_on.len..], view.visibleCells()[0].text());
+            try std.testing.expectEqual(2, view.visibleCells()[0].width);
+            try std.testing.expectEqual(2, client.engine.screens.active.cursor.x);
+        }
+    }
 }
 
 test "client terminal queries and external effects stay readonly through replay and live VT" {
@@ -494,26 +509,28 @@ test "client terminal queries and external effects stay readonly through replay 
     try client.feedVT("n\x1b[c\x1b[>0q\x1b]11;?\x07\x07\x1b]52;c;eA==\x07\x1b]9;notice\x1b\\");
     try test_term.expectReadonly(client);
     try test_term.expectText(client, "A");
-    client.stream.handler.base.terminal.semantic_failure = true;
+    client.stream.handler.base.semantic_failure = true;
     try std.testing.expectError(error.ClientTerminalSemanticFailure, client.feedVT(""));
     try std.testing.expectError(error.ClientTerminalSemanticFailure, client.applyServerGeometry(16, 4, 0, 0));
 }
 
-test "client terminal geometry uses shared DECCOLM policy and ordered resize ends synchronized output" {
+test "client terminal clears its screen on DECCOLM as rex does and keeps its size, and ordered resize ends synchronized output" {
     const a = std.testing.allocator;
     const client = try test_term.clientAt(a, 16, 4, 0, 0, "kept\x1b[2;4r\x1b[3;7H\x1b[?40;3");
     defer client.deinit();
-    const modes = client.engine.modes;
-    const region = client.engine.scrolling_region;
-    for ([_][]const u8{ "h", "\x1b[?40;3l", "\x1b[?40;3s", "\x1b[?40;3r" }) |suffix| {
-        try client.feedVT(suffix);
-        try std.testing.expectEqualDeep(modes, client.engine.modes);
-        try std.testing.expectEqualDeep(region, client.engine.scrolling_region);
+    for ([_]struct { fed: []const u8, left: []const u8 }{
+        .{ .fed = "h", .left = "" },
+        .{ .fed = "gone\x1b[2;4r\x1b[?3l", .left = "" },
+        .{ .fed = "kept\x1b[?40l\x1b[?3h", .left = "kept" },
+    }) |step| {
+        try client.feedVT(step.fed);
+        try test_term.expectText(client, step.left);
         try std.testing.expectEqual(16, client.engine.cols);
         try std.testing.expectEqual(4, client.engine.rows);
-        try std.testing.expectEqual(6, client.engine.screens.active.cursor.x);
-        try std.testing.expectEqual(2, client.engine.screens.active.cursor.y);
-        try test_term.expectText(client, "kept");
+        try std.testing.expectEqual(0, client.engine.scrolling_region.top);
+        try std.testing.expectEqual(3, client.engine.scrolling_region.bottom);
+        try std.testing.expectEqual(step.left.len, client.engine.screens.active.cursor.x);
+        try std.testing.expectEqual(0, client.engine.screens.active.cursor.y);
     }
     try client.feedVT("\x1b[?2026h");
     try std.testing.expect(client.engine.modes.get(.synchronized_output));
@@ -668,7 +685,7 @@ test "client terminal holds the server's Kitty storage and APC limits on both sc
     defer client.deinit();
     try std.testing.expectEqual(@as(usize, 134_217_728), client.engine.screens.active.kitty_images.total_limit);
     try std.testing.expectEqual(@as(usize, 178_956_972), kitty_apc_limit);
-    try std.testing.expectEqual(kitty_apc_limit, client.stream.handler.base.terminal.apc_handler.max_bytes.get(.kitty).?);
+    try std.testing.expectEqual(kitty_apc_limit, client.stream.handler.base.apc_handler.max_bytes.get(.kitty).?);
     try client.feedVT("\x1b[?1049h");
     try std.testing.expectEqual(@as(usize, 134_217_728), client.engine.screens.active.kitty_images.total_limit);
 }
@@ -838,27 +855,25 @@ test "client terminal narrowing and heightening together keeps a bottom prompt o
     };
 }
 
-test "a double click's drag extends by words, a triple click takes a line to its text's end, a click clears, a drag past the top scrolls a row a tick, and Select All takes the scrollback" {
+test "a double click's drag extends by words, a triple click takes a whole line, a click clears, a drag past the top scrolls a row a tick, and Select All takes the scrollback, however long" {
     const a = std.testing.allocator;
     const client = try test_term.clientAt(a, 16, 4, 0, 0, "");
     defer client.deinit();
     try client.feedVT("one\r\ntwo\r\n  ab cd ef\r\nthree\r\nfour");
-    // Cells of 10 by 20 pixels; "  ab cd ef" is the view's row 1, and a
-    // line leaves out its leading blanks as Ghostty's does.
+    // Cells of 10 by 20 pixels; "  ab cd ef" is the view's row 1.
     const Step = struct { step: @FieldType(ClientTerminal.Select, "step"), clicks: u8 = 1, col: u16, want: ?[2]u16 };
     for ([_]Step{
         .{ .step = .press, .clicks = 2, .col = 2, .want = .{ 2, 3 } },
         .{ .step = .drag, .col = 8, .want = .{ 2, 9 } },
         .{ .step = .release, .col = 8, .want = .{ 2, 9 } },
         .{ .step = .press, .col = 6, .want = null },
-        .{ .step = .press, .clicks = 3, .col = 6, .want = .{ 2, 9 } },
+        .{ .step = .press, .clicks = 3, .col = 6, .want = .{ 0, 15 } },
     }) |s| {
         try client.select(.{ .step = s.step, .clicks = s.clicks, .x = @as(f64, @floatFromInt(s.col)) * 10 + 5, .y = 30, .cell_w = 10, .cell_h = 20 });
         const got = client.selectionRange();
         try std.testing.expectEqual(s.want, if (got) |r| [2]u16{ r.start.x, r.end.x } else null);
     }
-    // A drag past the top scrolls the view a row on each tick and takes the
-    // row then under the pointer: "one", from the scrollback.
+    // Each tick takes the row then under the pointer: "one", from the scrollback.
     const pages = &client.engine.screens.active.pages;
     try std.testing.expectEqual(@as(usize, 1), pages.scrollbar().offset);
     for ([_]@FieldType(ClientTerminal.Select, "step"){ .press, .drag, .tick, .release }) |step|
@@ -867,10 +882,11 @@ test "a double click's drag extends by words, a triple click takes a line to its
     const dragged = try client.copySelection(a);
     defer a.free(dragged);
     try std.testing.expectEqualStrings("ne\ntwo\n", dragged);
+    try client.feedVT(&@as([20_000]u8, @splat('r')));
     try client.selectAll();
     const text = try client.copySelection(a);
     defer a.free(text);
-    try std.testing.expectEqualStrings("one\ntwo\n  ab cd ef\nthree\nfour", text);
+    try std.testing.expectEqualStrings("one\ntwo\n  ab cd ef\nthree\nfour" ++ @as([20_000]u8, @splat('r')), text);
 }
 
 test "a page moves the view by the terminal's rows, and a prompt jump puts the next OSC 133 prompt at the top, or stays past the last" {

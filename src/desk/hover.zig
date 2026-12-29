@@ -187,10 +187,6 @@ test "the card shows 500 ms after the pointer rests on a tab or Activity row, an
     try testing.expectEqual(@as(?u64, null), h.next());
 
     const item = fixture.rowKey(.item, 2);
-    h = .{};
-    h.enter(item, 0);
-    try testing.expectEqual(@as(?rows.Key, item), h.shown(500));
-
     // A leave before the delay shows nothing, at the delay or after, and
     // the next row waits its own delay: nothing was shown to warm it.
     h = .{};

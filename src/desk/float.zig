@@ -3,7 +3,6 @@ const std = @import("std");
 const api = @import("../rex/api.zig");
 const config = @import("config.zig");
 
-/// x, y, w, h: fractions of the tab, as rex's bounds.
 pub const Bounds = api.Rect;
 pub const Edge = packed struct { left: bool = false, right: bool = false, top: bool = false, bottom: bool = false };
 /// The edge's grab width in pixels, and the least share of the tab a float

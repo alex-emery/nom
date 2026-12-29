@@ -1,7 +1,6 @@
-//! The command palette's ranking: which items hold the typed words, in the title, as its initials or in the hidden words, and which titles only match loosely, the letters each match marks, and the list by group, best first, a segment's matches by their headings' best and then their own, and the row a list highlights.
+//! The command palette's ranking: which items hold the typed words, in the title, as its initials or in the hidden words, and which titles only match loosely, the letters each match marks, and the list, the rows under each group and heading together, the groups by their best row, the Command Palette's shorter titles first, and the row a list highlights.
 const std = @import("std");
 
-/// The palette's groups, in the order they list.
 pub const Group = enum { tabs, sessions, commands };
 
 /// The title's matched byte positions, drawn bold.
@@ -45,8 +44,9 @@ pub fn score(query: []const u8, text: []const u8) ?u32 {
 }
 
 const title_holds = std.math.maxInt(u32);
-const title_initials = title_holds - 1;
-const words_hold = title_holds - 2;
+const tier = 1 << 16;
+const title_initials = title_holds - tier;
+const words_hold = title_initials - tier;
 
 fn found(query: []const u8, item: Item, inside: bool) ?Match {
     var m: Match = .{ .score = title_holds, .hits = .empty };
@@ -130,13 +130,14 @@ fn wordStart(text: []const u8, i: usize) bool {
 /// Change Session's or Change Shortcut's, it keeps that segment's items,
 /// and an empty query keeps them all, in list order.
 pub fn rank(a: std.mem.Allocator, query: []const u8, items: []const Item, segment: ?u2) ![]usize {
-    const Hit = struct { index: usize, score: u32, best: [2]u32 = .{ 0, 0 }, first: [2]usize = .{ std.math.maxInt(usize), std.math.maxInt(usize) }, loose: bool = false };
+    const Hit = struct { index: usize, score: u32, best: [2]u32 = .{ 0, 0 }, first: [2]usize = .{ std.math.maxInt(usize), std.math.maxInt(usize) } };
     var kept: std.ArrayList(Hit) = .empty;
     defer kept.deinit(a);
     for (items, 0..) |item, i| {
         if (if (segment) |held| item.segment != held else query.len == 0 and (item.group != .commands or item.setting != null)) continue;
         const m = found(query, item, segment != null and item.group != .commands) orelse continue;
-        try kept.append(a, .{ .index = i, .score = m.score });
+        const length: u32 = if (segment == null and item.head.len > 0 and m.score == title_holds) @intCast(@min(std.unicode.utf8CountCodepoints(item.title) catch item.title.len, tier - 1)) else 0;
+        try kept.append(a, .{ .index = i, .score = m.score - length });
     }
     // Each hit's runs, its heading's and its session's: their best score
     // and their first item.
@@ -145,14 +146,11 @@ pub fn rank(a: std.mem.Allocator, query: []const u8, items: []const Item, segmen
             h.best[level] = @max(h.best[level], k.score);
             h.first[level] = @min(h.first[level], k.index);
         };
-        h.loose = segment == null and h.best[0] < words_hold;
     }
-    std.sort.insertion(Hit, kept.items, items, struct {
+    if (segment != null or query.len > 0) std.sort.insertion(Hit, kept.items, items, struct {
         fn lessThan(all: []const Item, x: Hit, y: Hit) bool {
             const ix = all[x.index];
             const iy = all[y.index];
-            if (x.loose != y.loose) return y.loose;
-            if (ix.group != iy.group) return @backingInt(ix.group) < @backingInt(iy.group);
             if ((ix.head.len == 0) != (iy.head.len == 0)) return iy.head.len == 0;
             for (x.best, y.best, x.first, y.first) |xb, yb, xf, yf| {
                 if (xb != yb) return xb > yb;
@@ -162,7 +160,9 @@ pub fn rank(a: std.mem.Allocator, query: []const u8, items: []const Item, segmen
         }
     }.lessThan);
     if (kept.items.len > 0 and items[kept.items[0].index].setting == .flips) for (kept.items, 0..) |h, at| if (h.score >= words_hold and items[h.index].setting != .flips) {
-        std.mem.rotate(Hit, kept.items[0 .. at + 1], at);
+        var end = at + 1;
+        while (h.first[0] != kept.items[0].first[0] and end < kept.items.len and kept.items[end].first[0] == h.first[0]) end += 1;
+        std.mem.rotate(Hit, kept.items[0..end], at);
         break;
     };
     const out = try a.alloc(usize, kept.items.len);
@@ -185,7 +185,7 @@ pub fn highlight(query: []const u8, shown: []const usize, ticked: []const bool) 
     return 0;
 }
 
-test "a query keeps the rows it spells in order, word starts and title matches first, a title that holds the typed words above one whose initials they are, then hidden words, then a title that only matches loosely, hidden words matching only from a word's start as typed but in Go to Anything and Change Session, where a word's middle matches last, a setting only by its words and last on a tie, a switch never first while another row holds the words, the groups go Tabs, Sessions, Commands, one with only loose matches last, an empty query lists the commands, the winning pass's letters are marked, a segment ranks its matches under their headings, and a list highlights its first ticked row while the query is empty" {
+test "a query keeps the rows it spells in order, word starts and title matches first, a title that holds the typed words above one whose initials they are, then hidden words, then a title that only matches loosely, hidden words matching only from a word's start as typed but in Go to Anything and Change Session, where a word's middle matches last, a setting only by its words and last on a tie, a switch never first while another row holds the words, the groups go by their best row, one with only loose matches last, a shorter title first under headings, counted in characters, among long ones too and never below a keyword match, but in no segment, an empty query lists the commands in list order, the winning pass's letters are marked, a segment ranks its matches under their headings, and a list highlights its first ticked row while the query is empty" {
     const items = [_]Item{
         .{ .title = "Show Previous Tab", .words = "client.tab.previous" },
         .{ .title = "Split Pane Right", .words = "pane split terminal divide new right pane.split.right" },
@@ -213,7 +213,35 @@ test "a query keeps the rows it spells in order, word starts and title matches f
     try Ranked.is("", &items, null, &.{ 0, 1, 2, 3 });
     try std.testing.expect(score("xyz", "Zoom Pane") == null);
     try Ranked.is("divide", &items, null, &.{1});
-    try Ranked.is("bench", &items, null, &.{ 5, 4 });
+    try Ranked.is("bench", &items, null, &.{ 4, 5 });
+    const headed = [_]Item{
+        .{ .title = "Split Pane Best Fit", .head = "Pane" },
+        .{ .title = "Enable Dark", .head = "Commands", .setting = .flips },
+        .{ .title = "Balance Splits", .head = "Pane" },
+        .{ .title = "split notes", .head = "Tabs", .group = .tabs },
+        .{ .title = "Show Dark Folders", .head = "Files" },
+        .{ .title = "Reveal", .words = "dark", .head = "Files" },
+        .{ .title = "Undo", .words = "split", .head = "Pane" },
+        .{ .title = "Switch Host", .head = "Commands" },
+        .{ .title = "Edit Host…", .head = "Commands" },
+    };
+    try Ranked.is("split", &headed, null, &.{ 3, 2, 0, 6 });
+    try Ranked.is("dark", &headed, null, &.{ 4, 5, 1 });
+    try Ranked.is("host", &headed, null, &.{ 8, 7 });
+    try Ranked.is("", &headed, null, &.{ 0, 2, 4, 5, 6, 7, 8 });
+    const long = [_]Item{
+        .{ .title = "Undo", .words = "zebra", .head = "Commands" },
+        .{ .title = "Walk the zebra home across the busy main road", .head = "Commands" },
+        .{ .title = "Feed the otter from the far bank of the old river", .head = "Commands" },
+        .{ .title = "Watch the otter from the old stone bridge", .head = "Commands" },
+    };
+    try Ranked.is("zebra", &long, null, &.{ 1, 0 });
+    try Ranked.is("otter", &long, null, &.{ 3, 2 });
+    const jumps = [_]Item{
+        .{ .title = "notes archive", .head = "box", .segment = 1, .group = .tabs },
+        .{ .title = "notes", .head = "box", .segment = 1, .group = .tabs },
+    };
+    try Ranked.is("notes", &jumps, 1, &.{ 0, 1 });
     const typed = [_]Item{
         .{ .title = "Focus Next Pane", .words = "pane navigate" },
         .{ .title = "Reload Config", .words = "config configuration reload reread apply init.lua lua keybindings shortcuts settings client.config.reload" },

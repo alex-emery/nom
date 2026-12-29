@@ -7,11 +7,8 @@ const keys = @import("../term/keys.zig");
 
 pub const layer_name = "nom-defaults";
 
-/// One binding of a layer, as client.keymap takes it.
 pub const LayerBinding = struct { keys: []const []const u8, action: []const u8, args: ?std.json.Value = null };
 
-/// What a layer takes off the layers beneath it: the keys, as the server
-/// spelled them, for one action.
 pub const LayerRemoval = struct { keys: []const []const u8, action: []const u8 };
 
 /// A layer of overrides: the shortcuts a person recorded.
@@ -41,9 +38,6 @@ pub fn writeLayer(json: *std.json.Stringify, layer: Layer) !void {
     try json.endObject();
 }
 
-/// The client.keymap request: the actions the desk performs, its default
-/// layer, and the layers of shortcuts a person recorded above everything
-/// else.
 pub fn encodeDefaults(a: std.mem.Allocator, overrides: []const Layer) ![]u8 {
     var aw: std.Io.Writer.Allocating = .init(a);
     errdefer aw.deinit();
@@ -91,6 +85,7 @@ pub const Key = struct {
     mods: Mods = .{},
     key: []const u8,
     code: bool = false,
+    typed: bool = false,
 
     /// The same chord, its key named in either case.
     pub fn same(a: Key, b: Key) bool {
@@ -120,16 +115,24 @@ pub fn parseKey(text: []const u8) ?Key {
     return .{ .mods = mods, .key = rest };
 }
 
+fn parseBlockKey(text: []const u8) ?Key {
+    var k = parseKey(text) orelse return null;
+    if (k.code or (std.unicode.utf8CountCodepoints(k.key) catch return null) != 1) return k;
+    k.typed = k.mods == Mods{};
+    if (!k.typed and std.ascii.isUpper(k.key[0])) k.mods.shift = true;
+    return k;
+}
+
 fn eql(a: []const u8, b: []const u8) bool {
     return std.ascii.eqlIgnoreCase(a, b);
 }
 
 /// A key press on Linux: the modifiers held, the key's W3C code, and its
 /// name: rex's name for a named key, else the character it types with no
-/// modifier.
-pub const Press = struct { ctrl: bool = false, alt: bool = false, shift: bool = false, super: bool = false, code: []const u8 = "", name: []const u8 = "" };
+/// modifier. `typed` is the character it types as pressed.
+pub const Press = struct { ctrl: bool = false, alt: bool = false, shift: bool = false, super: bool = false, code: []const u8 = "", name: []const u8 = "", typed: []const u8 = "" };
 
-const aliases = [_][2][]const u8{ .{ "esc", "escape" }, .{ "return", "enter" }, .{ "pgup", "pageup" }, .{ "pgdn", "pagedown" }, .{ "del", "delete" } };
+const aliases = [_][2][]const u8{ .{ "esc", "escape" }, .{ "return", "enter" }, .{ "pgup", "pageup" }, .{ "pgdn", "pagedown" }, .{ "pgdown", "pagedown" }, .{ "del", "delete" } };
 
 /// A key's name as rex spells it.
 fn unalias(name: []const u8) []const u8 {
@@ -138,6 +141,7 @@ fn unalias(name: []const u8) []const u8 {
 }
 
 pub fn matches(k: Key, p: Press) bool {
+    if (k.typed) return !p.ctrl and !p.alt and !p.super and std.mem.eql(u8, k.key, p.typed);
     if (p.ctrl != k.mods.ctrl or p.alt != k.mods.alt or p.shift != k.mods.shift or p.super != k.mods.cmd) return false;
     if (k.code) return eql(k.key, p.code);
     return eql(unalias(k.key), p.name);
@@ -146,7 +150,7 @@ pub fn matches(k: Key, p: Press) bool {
 pub fn label(k: Key, buf: []u8) []const u8 {
     var w = std.Io.Writer.fixed(buf);
     if (k.mods.ctrl) w.writeAll("Ctrl+") catch {};
-    if (k.mods.shift) w.writeAll("Shift+") catch {};
+    if (k.mods.shift or (k.typed and std.ascii.isUpper(k.key[0]))) w.writeAll("Shift+") catch {};
     if (k.mods.alt) w.writeAll("Alt+") catch {};
     if (k.mods.cmd) w.writeAll("Super+") catch {};
     const name = if (k.code and std.mem.startsWith(u8, k.key, "Digit")) k.key[5..] else k.key;
@@ -315,15 +319,13 @@ pub const max_seq = 8;
 pub const Binding = struct {
     /// One per key pressed, in order: more than one is a sequence.
     keys: []const Key,
-    /// The server's spelling of each key, which a sequence's prefix goes
-    /// back to it in.
     spelled: []const []const u8,
     action: []const u8,
     /// As the server wrote them, in the keymap's arena.
     args: ?std.json.Value = null,
     source: []const u8 = layer_name,
-    /// The mode the binding belongs to; "" outside every mode.
     mode: []const u8 = "",
+    block_type: []const u8 = "",
     theirs: bool = false,
 
     pub fn parsedArgs(self: *const Binding) prompts.Args {
@@ -337,24 +339,20 @@ pub const Binding = struct {
     }
 };
 
-/// One of the server's actions: the configuration file's, then each
-/// creator's block methods (untitled) and block actions.
-pub const ServerAction = struct { name: []const u8, title: []const u8 = "", description: []const u8 = "", category: []const u8 = "", keywords: []const u8 = "", repeats: bool = false };
+pub const ServerAction = struct { name: []const u8, title: []const u8 = "", description: []const u8 = "", category: []const u8 = "", keywords: []const u8 = "", args: ?std.json.Value = null, repeats: bool = false, no_palette: bool = false, keys: ?[]const struct { key: []const u8, args: ?std.json.Value = null } = null };
 
-/// A mode in the keymap: whether it ignores the keys it doesn't bind, and
-/// the keys that must not reach the bindings outside it.
+pub fn requiresArgs(sa: ServerAction) bool {
+    const schema = sa.args orelse return false;
+    const required = if (schema == .object) schema.object.get("required") orelse return false else return false;
+    return required == .array and required.array.items.len > 0;
+}
+
 pub const Mode = struct { name: []const u8, exclusive: bool = false, blocked: []const []const Key = &.{} };
 
-/// The action a key bound to a Lua function names: always available, so
-/// the bindings beneath it on that key never run.
 pub const forward = "client.key.forward";
 
-/// The server's configuration file, as client.keymap names it, and the
-/// load the keymap came from.
 pub const ConfigFile = struct { path: []const u8, exists: bool, generation: u64 = 0 };
 
-/// A problem to show the person, as client.keymap and server.config_reload
-/// report one.
 pub const Diagnostic = api.Diagnostic;
 
 /// What a client.keymap answer says of its configuration file: the file,
@@ -366,8 +364,6 @@ pub fn problemsOf(a: std.mem.Allocator, text: []const u8) Problems {
     return .{ .config = answer.config, .diagnostics = answer.diagnostics orelse &.{} };
 }
 
-/// The diagnostics of a hosts.list answer, in a: rex.host's problems in
-/// init.lua, which the keymap's toast counts with its own.
 pub fn hostDiagnostics(a: std.mem.Allocator, hosts_body: []const u8) []const Diagnostic {
     const answer = std.json.parseFromSliceLeaky(struct { diagnostics: ?[]const Diagnostic = null }, a, hosts_body, .{ .ignore_unknown_fields = true, .allocate = .alloc_always }) catch return &.{};
     return answer.diagnostics orelse &.{};
@@ -375,7 +371,6 @@ pub fn hostDiagnostics(a: std.mem.Allocator, hosts_body: []const u8) []const Dia
 
 pub const Keymap = struct {
     arena: std.heap.ArenaAllocator,
-    /// In the order to try them.
     bindings: []Binding,
     server_actions: []const ServerAction = &.{},
     modes: []const Mode = &.{},
@@ -397,30 +392,37 @@ pub const Keymap = struct {
         var arena = std.heap.ArenaAllocator.init(a);
         errdefer arena.deinit();
         const aa = arena.allocator();
-        const Raw = struct { keys: []const []const u8 = &.{}, action: []const u8 = "", args: ?std.json.Value = null, source: []const u8 = "", mode: []const u8 = "" };
+        const Raw = struct { keys: []const []const u8 = &.{}, action: []const u8 = "", args: ?std.json.Value = null, source: []const u8 = "", mode: []const u8 = "", block_type: []const u8 = "" };
         const RawMode = struct { name: []const u8, exclusive: bool = false, blocked: ?[]const ?[]const []const u8 = null };
         const answer = try std.json.parseFromSliceLeaky(struct { bindings: []const Raw = &.{}, actions: ?[]const ServerAction = null, modes: ?[]const RawMode = null }, aa, body, .{ .ignore_unknown_fields = true, .allocate = .alloc_always });
         var list: std.ArrayList(Binding) = .empty;
         for (answer.bindings) |raw| {
-            const parsed = try parseKeys(aa, raw.keys) orelse continue;
-            try list.append(aa, .{ .keys = parsed, .spelled = raw.keys, .action = raw.action, .args = raw.args, .source = raw.source, .mode = raw.mode });
+            const parsed = try parseKeys(aa, raw.keys, if (raw.block_type.len > 0) parseBlockKey else parseKey) orelse continue;
+            try list.append(aa, .{ .keys = parsed, .spelled = raw.keys, .action = raw.action, .args = raw.args, .source = raw.source, .mode = raw.mode, .block_type = raw.block_type });
         }
         var server_actions: std.ArrayList(ServerAction) = .empty;
         for (answer.actions orelse &.{}) |sa| if (actions.byName(sa.name) == null) try server_actions.append(aa, sa);
+        for (server_actions.items) |sa| for (sa.keys orelse &.{}) |held| {
+            const dot = std.mem.lastIndexOfScalar(u8, sa.name, '.') orelse continue;
+            const parsed = try parseKeys(aa, &.{held.key}, parseBlockKey) orelse continue;
+            for (list.items) |b| {
+                if (b.mode.len == 0 and b.keys.len == 1 and std.mem.eql(u8, b.action, sa.name) and std.mem.eql(u8, b.spelled[0], held.key)) break;
+            } else try list.append(aa, .{ .keys = parsed, .spelled = try aa.dupe([]const u8, &.{held.key}), .action = sa.name, .args = held.args, .source = "", .block_type = sa.name[0..dot] });
+        };
         const raw_modes = answer.modes orelse &.{};
         const modes = try aa.alloc(Mode, raw_modes.len);
         for (raw_modes, modes) |raw, *m| {
             var blocked: std.ArrayList([]const Key) = .empty;
-            for (raw.blocked orelse &.{}) |spelled| if (try parseKeys(aa, spelled orelse continue)) |held| try blocked.append(aa, held);
+            for (raw.blocked orelse &.{}) |spelled| if (try parseKeys(aa, spelled orelse continue, parseKey)) |held| try blocked.append(aa, held);
             m.* = .{ .name = raw.name, .exclusive = raw.exclusive, .blocked = blocked.items };
         }
         return .{ .arena = arena, .bindings = list.items, .server_actions = server_actions.items, .modes = modes };
     }
 
-    fn parseKeys(aa: std.mem.Allocator, spelled: []const []const u8) !?[]const Key {
+    fn parseKeys(aa: std.mem.Allocator, spelled: []const []const u8, read: *const fn ([]const u8) ?Key) !?[]const Key {
         if (spelled.len == 0 or spelled.len > max_seq) return null;
         const out = try aa.alloc(Key, spelled.len);
-        for (spelled, out) |s, *k| k.* = parseKey(s) orelse return null;
+        for (spelled, out) |s, *k| k.* = read(s) orelse return null;
         return out;
     }
 
@@ -443,9 +445,6 @@ pub const Keymap = struct {
         self.arena.deinit();
     }
 
-    /// Whether `b`'s action can run now. The desk's own actions
-    /// by what each needs; an init.lua action (no dot) while the host is up;
-    /// a block action or method of the focused block's creator.
     pub fn available(self: *const Keymap, b: *const Binding, ctx: actions.Ctx) bool {
         if (std.mem.eql(u8, b.action, forward)) return true;
         if (b.run()) |r| {
@@ -453,14 +452,16 @@ pub const Keymap = struct {
             return actions.spec(r.action).needs.holds(ctx);
         }
         if (std.mem.indexOfScalar(u8, b.action, '.') == null) return ctx.host_up;
-        const creator = ctx.focused_creator orelse return false;
-        if (!ctx.host_up or b.action.len <= creator.len or b.action[creator.len] != '.' or !std.mem.startsWith(u8, b.action, creator)) return false;
+        if (!ctx.host_up or !ofFocused(b.action, ctx)) return false;
         for (self.server_actions) |sa| if (std.mem.eql(u8, sa.name, b.action)) return true;
         return false;
     }
 
-    /// Whether `r` is Enter Mode without the name of one of the keymap's
-    /// modes, which has nothing to enter.
+    pub fn ofFocused(action: []const u8, ctx: actions.Ctx) bool {
+        const creator = ctx.focused_creator orelse return false;
+        return action.len > creator.len and action[creator.len] == '.' and std.mem.startsWith(u8, action, creator);
+    }
+
     pub fn unknownMode(self: *const Keymap, r: prompts.Run) bool {
         return r.action == .mode_enter and self.mode(r.name orelse return true) == null;
     }
@@ -473,8 +474,6 @@ pub const Keymap = struct {
         return null;
     }
 
-    /// Whether holding `b`'s key runs it again: only an action that
-    /// declares repeats.
     pub fn repeats(self: *const Keymap, b: *const Binding) bool {
         if (b.run()) |r| return actions.spec(r.action).repeats;
         for (self.server_actions) |sa| if (std.mem.eql(u8, sa.name, b.action)) return sa.repeats;
@@ -536,7 +535,6 @@ test "rex's modifiers are read as written; a code matches the physical key; Send
         try testing.expectEqualStrings(want.mods, event.mods.text(&mods));
         try testing.expectEqualStrings(want.text, event.text);
         try testing.expectEqual(want.codepoint, event.unshifted_codepoint);
-        try testing.expectEqual(keys.Action.press, event.action);
     }
     var name: [24]u8 = undefined;
     try testing.expect(keyEvent(parseKey("ctrl+é").?, &name) == null);
@@ -602,7 +600,7 @@ test "every default chord parses; no two share a press but Close and Close Pane,
     try testing.expectEqualStrings("client.find.previous", km.first(g_key, finding).?.action);
 }
 
-test "the first available binding runs: an init.lua ctrl+g runs; client.key.forward ends its stack; an unknown client action and a block action of another creator fall through; sequences, mode bindings and modes are kept, a key the desk can't read leaves its binding out; Enter Mode without a mode's name has nothing to enter; the answer names its config file, its load and its problems; a chord reads as a label and in GTK's accelerator syntax, the request carries the overrides layer and a server action its category" {
+test "the first available binding runs: an init.lua ctrl+g runs; client.key.forward ends its stack; an unknown client action and a block action of another creator fall through; a block type's key matches the character typed, in its case; sequences, mode bindings and modes are kept, a key the desk can't read leaves its binding out; Enter Mode without a mode's name has nothing to enter; the answer names its config file, its load and its problems; a chord reads as a label and in GTK's accelerator syntax, the request carries the overrides layer and a server action its category" {
     const encoded = try encodeDefaults(testing.allocator, &.{});
     defer testing.allocator.free(encoded);
     try testing.expect(std.mem.indexOf(u8, encoded, "{\"keys\":[\"alt+[Digit2]\"],\"action\":\"client.tab.goto\",\"args\":{\"index\":2}}") != null);
@@ -635,9 +633,13 @@ test "the first available binding runs: an init.lua ctrl+g runs; client.key.forw
         \\{"keys":["ctrl+m"],"action":"client.mode.enter","args":{"name":"resize"},"source":"init.lua:19"},
         \\{"keys":["ctrl+n"],"action":"client.mode.enter","args":{"name":"nosuch"},"source":"init.lua:20"},
         \\{"keys":["ctrl+j"],"action":"pane.insert_path","source":"nom-defaults"},
-        \\{"keys":["ctrl+j"],"action":"com.example.notes.clear","source":"init.lua:21"}],
+        \\{"keys":["ctrl+j"],"action":"com.example.notes.clear","source":"init.lua:21"},
+        \\{"keys":["G"],"action":"com.example.notes.clear","block_type":"com.example.notes","source":"init.lua:22"},
+        \\{"keys":["g"],"action":"pane.zoom","source":"init.lua:23"},
+        \\{"keys":["ctrl+R"],"action":"com.example.notes.clear","block_type":"com.example.notes","source":"init.lua:24"},
+        \\{"keys":["ctrl+shift+r"],"action":"client.sidebar.toggle","source":"nom-defaults"}],
         \\"modes":[{"name":"resize","exclusive":true,"blocked":[["ctrl+x"],["hyper+q"]]}],
-        \\"actions":[{"name":"mylayout","kind":"lua","title":"Dev Layout","category":"Dev","repeats":true},{"name":"com.example.notes.clear","kind":"block","title":"Clear Notes"},
+        \\"actions":[{"name":"mylayout","kind":"lua","title":"Dev Layout","category":"Dev","repeats":true},{"name":"com.example.notes.clear","kind":"block","title":"Clear Notes","args":{"type":"object","required":["all"]},"keys":[{"key":"G"},{"key":"ctrl+R"},{"key":"?","args":{"all":true}},{"key":"hyper+x"},{"key":"alt+h"}]},
         \\{"name":"com.superlogical.terminal.clear","kind":"block","title":"Clear Terminal"},{"name":"com.superlogical.terminal.write","kind":"block"}],
         \\"diagnostics":[{"severity":"error","message":"/home/u/.config/rex/init.lua at EOF:   syntax error"},
         \\{"severity":"warning","source":"init.lua:20","message":"unknown mode \"nosuch\"","mode":"nosuch"}],
@@ -645,7 +647,7 @@ test "the first available binding runs: an init.lua ctrl+g runs; client.key.forw
     ;
     var km = try Keymap.parse(testing.allocator, answer);
     defer km.deinit();
-    try testing.expectEqual(@as(usize, 17), km.bindings.len);
+    try testing.expectEqual(@as(usize, 23), km.bindings.len);
     const notes: actions.Ctx = .{ .host_up = true, .session = true, .focused_creator = "com.example.notes", .screen = true };
     try testing.expectEqualStrings("com.example.notes.clear", km.first(.{ .ctrl = true, .name = "j" }, notes).?.action);
     try testing.expectEqualStrings("pane.insert_path", km.first(.{ .ctrl = true, .name = "j" }, fixture.anywhere).?.action);
@@ -655,6 +657,27 @@ test "the first available binding runs: an init.lua ctrl+g runs; client.key.forw
     try testing.expectEqualStrings(forward, km.first(.{ .ctrl = true, .name = "x" }, fixture.anywhere).?.action);
     try testing.expectEqualStrings("com.superlogical.terminal.clear", km.first(.{ .ctrl = true, .name = "k" }, fixture.anywhere).?.action);
     try testing.expectEqualStrings("mylayout", km.first(.{ .ctrl = true, .name = "k" }, host_only).?.action);
+    const Typed = struct { p: Press, ctx: actions.Ctx = notes, want: ?[]const u8, block_type: []const u8 = "" };
+    for ([_]Typed{
+        .{ .p = .{ .shift = true, .name = "g", .typed = "G" }, .want = "com.example.notes.clear", .block_type = "com.example.notes" },
+        .{ .p = .{ .name = "g", .typed = "G" }, .want = "com.example.notes.clear", .block_type = "com.example.notes" },
+        .{ .p = .{ .name = "g", .typed = "g" }, .want = "pane.zoom" },
+        .{ .p = .{ .alt = true, .name = "h" }, .want = "pane.focus" },
+        .{ .p = .{ .alt = true, .shift = true, .name = "g", .typed = "G" }, .want = null },
+        .{ .p = .{ .ctrl = true, .shift = true, .name = "g", .typed = "G" }, .want = null },
+        .{ .p = .{ .super = true, .shift = true, .name = "g", .typed = "G" }, .want = null },
+        .{ .p = .{ .shift = true, .name = "g", .typed = "G" }, .ctx = fixture.anywhere, .want = null },
+        .{ .p = .{ .ctrl = true, .shift = true, .name = "r", .typed = "R" }, .want = "com.example.notes.clear", .block_type = "com.example.notes" },
+        .{ .p = .{ .ctrl = true, .shift = true, .name = "r", .typed = "R" }, .ctx = fixture.anywhere, .want = "client.sidebar.toggle" },
+        .{ .p = .{ .ctrl = true, .name = "r", .typed = "r" }, .want = null },
+        .{ .p = .{ .shift = true, .name = "/", .typed = "?" }, .want = "com.example.notes.clear", .block_type = "com.example.notes" },
+    }, 0..) |row, i| {
+        errdefer std.debug.print("typed {d}\n", .{i});
+        const got = km.first(row.p, row.ctx);
+        try testing.expectEqualDeep(row.want, if (got) |b| b.action else null);
+        if (got) |b| try testing.expectEqualStrings(row.block_type, b.block_type);
+    }
+    try testing.expect(matches(parseBlockKey("pgdown").?, .{ .name = "pagedown" }));
     const sequence = km.first(.{ .ctrl = true, .name = "a" }, fixture.anywhere).?;
     try testing.expectEqual(@as(usize, 2), sequence.keys.len);
     try testing.expectEqualStrings("c", sequence.spelled[1]);
@@ -676,16 +699,31 @@ test "the first available binding runs: an init.lua ctrl+g runs; client.key.forw
     try testing.expectEqualStrings("down", split.parsedArgs().direction.?);
     try testing.expect(km.first(.{ .alt = true, .name = "j" }, host_only) == null);
     try testing.expect(!km.repeats(split));
+    try testing.expect(!km.repeats(km.first(.{ .ctrl = true, .name = "k" }, fixture.anywhere).?));
     try testing.expect(km.repeats(km.first(.{ .alt = true, .name = "h" }, fixture.anywhere).?));
     try testing.expect(km.repeats(km.first(.{ .ctrl = true, .name = "g" }, host_only).?));
     try testing.expect(!km.repeats(km.first(.{ .ctrl = true, .shift = true, .name = "t" }, fixture.anywhere).?));
     try testing.expectEqual(@as(usize, 4), km.server_actions.len);
     try testing.expectEqualStrings("Dev", km.server_actions[0].category);
+    var shapes = try Keymap.parse(testing.allocator,
+        \\{"actions":[{"name":"a.required","args":{"required":["name"]}},{"name":"a.optional","args":{"properties":{"path":{}}}},{"name":"a.none"},{"name":"a.null","args":null},
+        \\{"name":"a.empty","args":{"required":[]}},{"name":"a.required_null","args":{"required":null}},{"name":"a.required_text","args":{"required":"name"}},{"name":"a.bool","args":true},{"name":"a.list","args":["name"]}]}
+    );
+    defer shapes.deinit();
+    try testing.expectEqual(@as(usize, 9), shapes.server_actions.len);
+    for (shapes.server_actions, 0..) |sa, i| {
+        errdefer std.debug.print("{s}\n", .{sa.name});
+        try testing.expectEqual(i == 0, requiresArgs(sa));
+    }
     try testing.expectEqual(@as(?u32, 1), km.first(.{ .alt = true, .code = "Digit1", .name = "1" }, host_only).?.parsedArgs().index);
     var buf: [32]u8 = undefined;
     try testing.expectEqualStrings("Ctrl+Shift+T", km.chordOf("client.tab.new", &buf));
     try testing.expectEqualStrings("Ctrl+X", km.chordOf("pane.zoom", &buf));
     try testing.expectEqualStrings("", km.chordOf("pane.focus.left", &buf));
+    try testing.expectEqualStrings("Ctrl+K", km.chordOf("com.example.notes.clear", &buf));
+    try testing.expectEqualStrings("Shift+G", label(km.bindings[17].keys[0], &buf));
+    try testing.expectEqualStrings("Ctrl+Shift+R", label(km.bindings[19].keys[0], &buf));
+    try testing.expectEqualStrings("?", label(km.bindings[21].keys[0], &buf));
     try testing.expectEqualStrings("<Control><Shift>t", km.accelOf("client.tab.new", &buf).?);
     try testing.expect(km.accelOf("pane.focus.left", &buf) == null);
     const Accel = struct { chord: []const u8, want: ?[]const u8 };

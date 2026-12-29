@@ -123,7 +123,7 @@ test "the version popover lists what rex says of the server and the rex a restar
     const want = [_]Line{
         .{ .label = "Running Server", .value = "1.0.2" },
         .{ .label = "After Restart", .value = "1.0.3" },
-        .{ .label = "API Revision", .value = "64, server 0-32" },
+        .{ .label = "API Revision", .value = "75, server 0-32" },
         .{ .label = "Commit", .value = "011bcfc14e4a (modified)" },
         .{ .label = "Built", .value = "2026-12-03T19:40:05Z" },
         .{ .label = "Platform", .value = "linux_amd64" },
@@ -136,8 +136,8 @@ test "the version popover lists what rex says of the server and the rex a restar
     // Before the answer, and for a server that doesn't say its revisions.
     const early = try info(a, "", null);
     try testing.expectEqual(@as(usize, 1), early.len);
-    try testing.expectEqualStrings("64", early[0].value);
-    try testing.expectEqualStrings("64", (try info(a, "{\"rex_version\":\"0.9\"}", null))[1].value);
+    try testing.expectEqualStrings("75", early[0].value);
+    try testing.expectEqualStrings("75", (try info(a, "{\"rex_version\":\"0.9\"}", null))[1].value);
 
     const n = (try notice(a, answer, "1.0.3")).?;
     try testing.expectEqualStrings("Rex Server 1.0.2 is running; the installed rex is 1.0.3.", n.body);

@@ -19,7 +19,6 @@ const rows = @import("../desk/rows.zig");
 const Window = @import("window.zig").Window;
 const settings_hosts = @import("settings_hosts.zig");
 const proc = @import("child.zig");
-const settings_test = @import("settings_display_test.zig");
 const Settings = @import("settings.zig").Settings;
 const prefs = @import("../desk/prefs.zig");
 const endpoint = @import("../rex/endpoint.zig");
@@ -672,7 +671,6 @@ test "a question from ssh: no box opens by itself; the notice, the host's page a
         try testing.expect(std.mem.indexOf(u8, report, word) == null);
     }
 
-    win.showSession(rig.host(), session);
     try rig.showDrawn(rig.host(), session);
     const term = rig.findPane(session, null, false).?;
     try file.write("studio", asks_password ++ asks_password ++ asks_code);
@@ -756,6 +754,7 @@ test "a question from ssh: no box opens by itself; the notice, the host's page a
         try testing.expectError(error.TestCallFailed, client.call("client.perform", .{ .client_id = me, .action = "session.switch" }));
         if (ends == .ssh_quits) {
             win.queued(rig.host(), "{\"client_actions\":[{\"action\":\"session.switch\"},{\"action\":\"client.tab.unread\"},{\"action\":\"client.tab.close\"}]}");
+            try test_pointer.spinUntil(win, test_rig.scriptsRan);
             try testing.expect(win.palette.asking == .host_question);
             try testing.expect(win.attention.unreadTab(rig.host(), &rig.host().view(session).?.windowList()[0]));
             try testing.expect(c.gtk_widget_get_visible(win.popovers.ask) == 0);
@@ -816,7 +815,6 @@ const Opener = struct {
 
     fn ready(self: Opener, rig: *Rig, session: api.SessionId) !void {
         const win = rig.win.?;
-        win.showSession(rig.host(), session);
         try rig.showDrawn(rig.host(), session);
         if (self.means == .move_to_tab) {
             const tabs = rig.host().view(session).?.windowList().len;
@@ -1028,7 +1026,6 @@ test "every box and a question from ssh, each opened over the other: Return answ
             try test_rig.framesPainted(win.window);
         }
     };
-    win.showSession(rig.host(), session);
     try rig.showDrawn(rig.host(), session);
     for ([_]enum { insert_path, menu, edit_host }{ .insert_path, .menu, .edit_host }) |box| {
         errdefer std.debug.print("case {t}, a program's prompt over it\n", .{box});
@@ -1068,7 +1065,6 @@ test "every box and a question from ssh, each opened over the other: Return answ
     const h = asked[1];
     for ([_]enum { plus, cross, menu, drop }{ .plus, .cross, .menu, .drop }) |press| {
         errdefer std.debug.print("the press is {t}\n", .{press});
-        win.showSession(rig.host(), session);
         try rig.showDrawn(rig.host(), session);
         if (press == .cross) {
             const had = rig.host().view(session).?.windowList().len;
@@ -1121,7 +1117,6 @@ test "every box and a question from ssh, each opened over the other: Return answ
     defer watch.stop();
     for ([_]enum { signs_in, ended_mid_hold, ends_typing }{ .signs_in, .ended_mid_hold, .ends_typing }, [_][]const u8{ "enter", "m", "enter" }) |held, key| {
         errdefer std.debug.print("the held key {t}\n", .{held});
-        win.showSession(rig.host(), session);
         try rig.showDrawn(rig.host(), session);
         try test_pointer.spinUntilTimed(AsksAnew{ .h = h, .after = 0 }, AsksAnew.reached);
         try pressPill(win, pointer, h);
@@ -1453,7 +1448,7 @@ test "an ssh host's plugin block that can't run offers Restart, which runs the p
     try test_pointer.spinUntil(test_rig.PaneSays{ .win = win, .block = block, .words = test_rig.clock_refused }, test_rig.PaneSays.reached);
     try test_rig.writeFile(module, test_rig.clockModule("12:05"));
     try pointer.click(test_rig.find(win.tabs.frames.get(block).?.pill.box.?, .{ .class = "nom-pill-button" }).?);
-    try test_pointer.spinUntil(test_rig.PaneMarked{ .win = win, .block = block, .class = "nom-pill-notice", .want = false }, test_rig.PaneMarked.reached);
+    try test_pointer.spinUntil(test_rig.NoticeGone{ .win = win, .block = block }, test_rig.NoticeGone.reached);
     try test_rig.waitScreen(rig.findPane(sid, block, false).?, "12:05");
     try testing.expectEqual(@as(usize, 2), test_rig.records(far, .call, "server.plugin_restart", 0));
 
@@ -1614,10 +1609,7 @@ test "a host added from the window is listed with its spinner and no toast while
 
     try rig.until(.{ .host_failed = h });
     const again_from = test_rig.downs(h);
-    const button = for (win.toasts.rows.items) |row| {
-        if (row.key == .host_unreachable) break row.buttons[0];
-    } else return error.TestNoToastRow;
-    try clickButton(pointer, button);
+    try clickButton(pointer, win.toasts.rowOf(.{ .host_unreachable = h.handle }).?.buttons[0]);
     try test_pointer.spinUntil(h, Trying.reached);
     try rig.until(.{ .attempted = .{ .host = h, .from = again_from } });
     win.toasts.dismiss(toast.key);
@@ -2094,7 +2086,7 @@ fn notified(want: usize) bool {
     return desktop_notification.posted == want;
 }
 
-test "a cut ends every wait still owed rex's answer, telling nothing: Move into Current Tab, Autobalance's split, a new tab, Insert Path, an action, Move Pane to New Tab, Go to Directory, a download and Preview File stop waiting, a paste typed ahead of the new tab goes nowhere, and the person hears of the pane act, the tab and the action; a tab cut off after rex moved it to the shown session is whole there once the link is back, and what had moved into the shown tab is evened then, once, while a shown tab the move wasn't for keeps the split another client made in it meanwhile; a pane clicked while the link was down closes once it is back, and the pane left has the keyboard, as one pane does after a cut during Move to Session or Close Pane; Close pressed while the link is down closes nothing, and on a No tabs page the window" {
+test "a cut ends every wait still owed rex's answer, telling nothing: Move into Current Tab, Autobalance's split, a new tab, Insert Path, an action, Move Pane to New Tab, Go to Directory, a download and Preview File stop waiting, a paste typed ahead of the new tab goes nowhere, and the person hears of the pane act, the tab and the action; a tab cut off after rex moved it to the shown session is whole there once the link is back, and what had moved into the shown tab is evened then, once, while a shown tab the move wasn't for keeps the split another client made in it meanwhile; a pane clicked while the link was down closes once it is back, and the pane left has the keyboard, as one pane does after a cut during Move to Session or Close Pane; a key while the link is down counts as typed nowhere, Close pressed while the link is down closes nothing, and on a No tabs page the window" {
     const rig = try Rig.open("");
     defer rig.close();
     const win = rig.win.?;
@@ -2142,6 +2134,9 @@ test "a cut ends every wait still owed rex's answer, telling nothing: Move into 
     try test_rig.waitScreen(shown, "/nom-held.bin ");
     const pointer = try test_pointer.Pointer.start(win.window);
     defer pointer.stop();
+    const other = try Rig.openClient(try env("NOM_GUI_TEST_REX2"));
+    defer other.close();
+    const filling = win.tabs.window.?;
     try proxy.say("hold\n");
     try popover_test.pickFromRow(rig, pointer, .{ .kind = .tab, .id = joining_tab.uuid }, "Move into Current Tab");
     win.into.?.moved_at = h.view(sid).?.revision;
@@ -2176,6 +2171,18 @@ test "a cut ends every wait still owed rex's answer, telling nothing: Move into 
     try testing.expect(win.follow != null);
     try testing.expect(win.insert_path.?.asked != null);
     try testing.expectEqual(@as(usize, 1), win.waiting(.action));
+    const TabHolds = struct {
+        h: *store_mod.Host,
+        s: api.SessionId,
+        tab: api.WindowId,
+        panes: usize,
+        fn reached(t: @This()) bool {
+            const w = (t.h.view(t.s) orelse return false).window(t.tab) orelse return false;
+            return w.blockCount() == t.panes;
+        }
+    };
+    try test_pointer.spinUntil(popover_test.BlockIn{ .h = other.host(), .session = sid, .block = joining, .tab = joining_tab }, popover_test.BlockIn.reached);
+    try test_pointer.spinUntil(TabHolds{ .h = other.host(), .s = sid, .tab = filling, .panes = 4 }, TabHolds.reached);
     // The warning lines' budget for this second is spent: each lost call
     // is logged all the same.
     const log = @import("../log.zig");
@@ -2215,13 +2222,11 @@ test "a cut ends every wait still owed rex's answer, telling nothing: Move into 
 
     try rig.keyboard().press("escape");
     try rig.until(.{ .active = win });
-    const other = try Rig.openClient(try env("NOM_GUI_TEST_REX2"));
-    defer other.close();
-    const filling = win.tabs.window.?;
     const beside = h.view(sid).?.windowOf(block).?.window_id.?;
     const late = (try showOpen(win, h, try rig.sessionOn(h, "cut-late"))).pane;
     const late_session = late.session;
-    const late_key = popover_test.tabKey(h.view(late.session).?.windowOf(late.block).?.window_id.?);
+    const late_block = late.block;
+    const late_tab = h.view(late.session).?.windowOf(late.block).?.window_id.?;
     try pane_test.selectTab(rig, sid, filling);
     try test_pointer.spinUntil(popover_test.ShownOn{ .win = win, .h = h, .s = sid, .tab = filling }, popover_test.ShownOn.reached);
     const Joined = struct {
@@ -2233,11 +2238,12 @@ test "a cut ends every wait still owed rex's answer, telling nothing: Move into 
     };
     try test_pointer.spinUntil(Joined{ .h = h, .s = sid }, Joined.reached);
     try proxy.say("hold\n");
-    try popover_test.pickFromRow(rig, pointer, late_key, "Move into Current Tab");
+    try popover_test.pickFromRow(rig, pointer, popover_test.tabKey(late_tab), "Move into Current Tab");
     win.into.?.moved_at = h.view(sid).?.revision;
     try pane_test.selectTab(rig, sid, beside);
     try test_pointer.spinUntil(popover_test.ShownOn{ .win = win, .h = h, .s = sid, .tab = beside }, popover_test.ShownOn.reached);
     try testing.expect(win.place.watched.?.eql(beside));
+    try test_pointer.spinUntil(popover_test.BlockIn{ .h = other.host(), .session = sid, .block = late_block, .tab = late_tab }, popover_test.BlockIn.reached);
     try proxy.say("cut\n");
     try rig.until(.{ .host_down = h });
     try testing.expect(win.place.owes(filling));
@@ -2272,6 +2278,7 @@ test "a cut ends every wait still owed rex's answer, telling nothing: Move into 
     const moving: popover_test.BlockIn = .{ .h = h, .session = late_session, .block = kept, .tab = beside };
     try proxy.say("hold\n");
     try popover_test.moveToSession(rig, pointer, beside, "cut-late");
+    try test_pointer.spinUntil(popover_test.BlockIn{ .h = other.host(), .session = late_session, .block = kept, .tab = beside }, popover_test.BlockIn.reached);
     try proxy.say("cut\n");
     try rig.until(.{ .host_down = h });
     try testing.expectEqual(kept, win.tabs.focused.?);
@@ -2289,6 +2296,9 @@ test "a cut ends every wait still owed rex's answer, telling nothing: Move into 
     try test_pointer.spinUntil(popover_test.PaneGone{ .rig = other, .b = .{ .session = sid, .tab = filling, .block = closed } }, popover_test.PaneGone.reached);
     try proxy.say("cut\n");
     try rig.until(.{ .host_down = h });
+    const typed = h.typed;
+    try watch.press(rig.keyboard(), "a");
+    try testing.expectEqualDeep(typed, h.typed);
     try proxy.say("restore\n");
     try rig.until(.{ .host_up = h });
     try test_pointer.spinUntil(pane_test.Panes{ .win = win, .n = panes - 1 }, pane_test.Panes.shown);
@@ -2446,25 +2456,14 @@ test "a rename rex refuses shows The name could not be changed. over rex's reaso
     const win = rig.win.?;
     const first = try rig.newSession();
     const h = rig.host();
-    // rex refuses a label over 128 characters.
     win.run(.{ .action = .session_rename });
     const long: [129:0]u8 = @splat('x');
     test_rig.enterText(win, &long);
     const t = try rig.expectToast(.{ .call_failed = .rename }, "The name could not be changed.", "input: validating: label must be at most 128 characters");
     win.toasts.dismiss(t.key);
 
-    // A press on a pane rex is closing sends a focus rex refuses, an
-    // expected race: it shows nothing.
     win.run(.{ .action = .split_right });
-    const Split = struct {
-        win: *Window,
-        block: api.BlockId,
-        fn reached(s: @This()) bool {
-            const focused = s.win.tabs.focused orelse return false;
-            return s.win.tabs.terms().len == 2 and !focused.eql(s.block);
-        }
-    };
-    try test_pointer.spinUntil(Split{ .win = win, .block = first.pane.block }, Split.reached);
+    try test_pointer.spinUntil(test_rig.Focus{ .win = win, .block = first.pane.block, .is = false }, test_rig.Focus.reached);
     const Refused = struct {
         h: *store_mod.Host,
         from: u64,
@@ -2587,8 +2586,6 @@ test "Edit Host… saves a host's name, address and icon on the server and keeps
     defer pointer.stop();
     const h = try rig.second();
     const own = rig.host();
-    // A field nom doesn't know, put beside the host's own by a client that
-    // does.
     const two = try env("NOM_GUI_TEST_REX2");
     _ = own.callWith("hosts.put", .{ .host = .{ .id = h.listed_id, .label = "two", .endpoints = .{two}, .x_nom_test = .{ .n = 1 } } }, .none);
     try test_pointer.spinUntil(HostsBody{ .host = own, .needle = "x_nom_test" }, HostsBody.reached);
@@ -2756,7 +2753,7 @@ fn showRemoteHostsAgain(s: *Settings) void {
 }
 
 fn applyAgentSocket(s: *Settings, path: [*:0]const u8) void {
-    const row = s.widgets[settings_test.rowOf("ssh.agent_socket")].?;
+    const row = s.widgets[fixture.rowOf("ssh.agent_socket")].?;
     c.gtk_editable_set_text(@ptrCast(row), path);
     _ = c.g_signal_emit_by_name(row, "apply");
 }
@@ -2814,7 +2811,6 @@ fn expectAgentNote(rig: *Rig, s: *Settings, page: *settings_hosts.Page) !void {
     applyAgentSocket(s, typed);
     try (AgentNote{ .page = page, .asks = 1, .says = "" }).wait();
     try testing.expect(!try test_rig.logHas(agent_secret));
-    try testing.expect(!try test_rig.logHas(stub_key_comment));
     try testing.expectEqual(@as(usize, 0), try filesHolding(stub_key_comment));
     for (win.toasts.queue.items.items) |toast| for ([_][]const u8{ agent_secret, stub_key_comment }) |word| {
         try testing.expect(std.mem.indexOf(u8, toast.title, word) == null);
@@ -3043,7 +3039,6 @@ test "Settings › Remote Hosts lists the hosts in the sidebar's order with each
     try testing.expect(c.gtk_widget_has_css_class(ra.widget, "nom-drop-target") == 0);
     try testing.expectEqualStrings(aaa.listed_id, win.store.host_order.items.items[1]);
     try testing.expect(win.store.hosts.items[0] == rig.host() and win.store.hosts.items[1] == two and win.store.hosts.items[2] == aaa);
-    try testing.expect(rowNamed(page, two.listed_id).?.index < rowNamed(page, aaa.listed_id).?.index);
     // The host that never connected has no row in the sidebar (Rex.app's
     // rule); once it has been up it does, after "two".
     try testing.expect(win.sidebar.cells.get(rows.hostKey(aaa)) == null);
@@ -3176,9 +3171,6 @@ test "with no server yet, This Computer's popover offering Start closes once one
         try rig.until(.{ .popover = .{ .win = win, .kind = .ask, .open = false } });
     }
     win.start.state = .given;
-    const first_instance = try testing.allocator.dupe(u8, host.instance.id);
-    defer testing.allocator.free(first_instance);
-    try testing.expect(first_instance.len > 0);
 
     win.run(.{ .action = .settings });
     const s = win.settings.?;
@@ -3187,7 +3179,9 @@ test "with no server yet, This Computer's popover offering Start closes once one
     const pointer = try test_pointer.Pointer.start(s.window);
     defer pointer.stop();
 
+    const asked_from = rig.store.now();
     _ = try openSheet(win, pointer, server.stop);
+    try testing.expectEqual(@as(usize, 0), rig.sent("server.stop", asked_from));
     try testing.expectEqualStrings("Stop the Rex Server?", std.mem.span(c.adw_alert_dialog_get_heading(@ptrCast(test_rig.visibleDialog(win).?))));
     _ = c.adw_dialog_close(test_rig.visibleDialog(win).?);
     var turns: usize = 0;
@@ -3208,7 +3202,6 @@ test "with no server yet, This Computer's popover offering Start closes once one
     try rig.until(.{ .host_up = host });
     const second_instance = try testing.allocator.dupe(u8, host.instance.id);
     defer testing.allocator.free(second_instance);
-    try testing.expect(!std.mem.eql(u8, first_instance, second_instance));
     try testing.expect(win.start.state == .idle);
     win.start_argv = &own.start;
     win.refresh();

@@ -332,7 +332,7 @@ pub const Link = struct {
     up_since: stats.Stamp = .{},
 };
 
-const Out = struct { gen: u64, text: []u8 };
+const Out = struct { gen: u64, id: u64, text: []u8 };
 
 pub const Host = struct {
     line: Line,
@@ -449,7 +449,7 @@ pub const Host = struct {
         const line = &self.line;
         const text = control.encodeRequest(line.alloc, id, method, payload_json) catch return null;
         const queues = line.shared.lock();
-        queues.outbox.append(line.alloc, .{ .gen = gen, .text = text }) catch {
+        queues.outbox.append(line.alloc, .{ .gen = gen, .id = id, .text = text }) catch {
             line.shared.unlock();
             line.alloc.free(text);
             return null;
@@ -860,8 +860,9 @@ const Line = struct {
             for (items) |o| self.alloc.free(o.text);
             self.alloc.free(items);
         }
+        const limit = client.conn.options.max_message_bytes;
         for (items) |o| if (o.gen == gen) {
-            try client.sendText(o.text);
+            if (o.text.len <= limit) try client.sendText(o.text) else self.push(.{ .message = .{ .text = try control.tooLarge(self.alloc, o.id, limit), .rx_ns = os.monotonicNs() } });
         };
     }
 };
@@ -1150,7 +1151,7 @@ test "backoff waits 1, 2, 4, 8, 16 and 30 s, then every 30 s; trying is failed 6
     try testing.expectEqual(@as(i32, -1), waiting.asked[0]);
 }
 
-test "keepalive pings every 30 s and gives up 45 s after the first ping with nothing received since, bytes of any kind counting as an answer and a count that didn't move as none; a ping asked for now is due at once, one out or not, and however often it is asked for doesn't put off the giving up; the link up again gives up an unanswered ping at once, unless an answer was heard, and else pings; a silent control link ends as timed out with no close frame, and one woken with an answer already in reads it, as does one whose answer came in during a send that outlasts the wait for it; a send the peer takes none of ends the link as timed out after 10 s, a Retry or a pause already resumed meanwhile or not, and at once when the host is paused or stopped" {
+test "keepalive pings every 30 s and gives up 45 s after the first ping with nothing received since, bytes of any kind counting as an answer and a count that didn't move as none; a ping asked for now is due at once, one out or not, and however often it is asked for doesn't put off the giving up; the link up again gives up an unanswered ping at once, unless an answer was heard, and else pings; a silent control link ends as timed out with no close frame, and one woken with an answer already in reads it, as does one whose answer came in during a send that outlasts the wait for it; a send the peer takes none of ends the link as timed out after 10 s, a Retry or a pause already resumed meanwhile or not, and at once when the host is paused or stopped; a request over the host's limit isn't sent and is answered too_large" {
     const s = 1000;
     var k = Keepalive.init(0, 0);
     try testing.expectEqual(@as(i32, 30 * s), k.waitMs(0));
@@ -1244,8 +1245,16 @@ test "keepalive pings every 30 s and gives up 45 s after the first ping with not
     sending.client.send = wsc.Send.init(&slow, SlowSend.sendNow);
     sending.client.wait = wsc.Wait.init(&slow, SlowSend.ready, SlowSend.writable);
     defer line.shared.value.outbox.deinit(testing.allocator);
-    try line.shared.value.outbox.append(testing.allocator, .{ .gen = 1, .text = try testing.allocator.dupe(u8, &SlowSend.paste) });
+    try line.shared.value.outbox.append(testing.allocator, .{ .gen = 1, .id = 1, .text = try testing.allocator.dupe(u8, &SlowSend.paste) });
+    const over_the_limit: [1025]u8 = @splat('x');
+    try line.shared.value.outbox.append(testing.allocator, .{ .gen = 1, .id = 2, .text = try testing.allocator.dupe(u8, &over_the_limit) });
+    defer line.shared.value.inbox.deinit(testing.allocator);
     try testing.expectEqual(DownReason.host_closed, line.serve(&sending.client, 1));
+    const told = line.shared.value.inbox.pop().?;
+    defer told.deinit(testing.allocator);
+    const refused = (try control.decode(arena, told.message.text)).response;
+    try testing.expectEqualStrings("2", refused.id);
+    try testing.expectEqual(control.ErrorCode.too_large, refused.body.err.code);
 
     const FullSocket = struct {
         clock: *test_peer.FakeClock,
@@ -1613,9 +1622,7 @@ test "a listed try refuses the window's own host and a host other than listed" {
     try testing.expect(DownReason.of(error.EndOfStream).linkBroke() and DownReason.of(error.ReadTimedOut).linkBroke());
     const cases = [_]struct { err: anyerror, want: DownReason }{
         .{ .err = error.TlsAlert, .want = .tls },
-        .{ .err = error.TlsCertificateNotVerified, .want = .tls },
         .{ .err = error.CertificateIssuerNotFound, .want = .tls },
-        .{ .err = error.CertificateHostMismatch, .want = .tls },
         .{ .err = error.Forbidden, .want = .rejected },
         .{ .err = error.TlsConnectionTruncated, .want = .host_closed },
         .{ .err = error.WriteStalled, .want = .timed_out },

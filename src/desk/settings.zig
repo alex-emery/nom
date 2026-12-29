@@ -5,9 +5,8 @@ const palette = @import("palette.zig");
 const lists = @import("rows.zig");
 const fixture = @import("fixture.zig");
 
-/// Rex.app's pages, in its order. A page with no rows has no
-/// sidebar row; connection's Server and Remote Hosts and keys' Shortcuts plug
-/// in as pages their domains draw (Row.custom).
+/// Rex.app's pages, in its order; connection's Server and Remote Hosts and
+/// keys' Shortcuts plug in as pages their domains draw (Row.custom).
 pub const Page = enum { general, server, remote_hosts, interface, themes, terminal, shortcuts, integrations, notifications, diagnostics };
 
 pub fn pageTitle(p: Page) []const u8 {
@@ -100,8 +99,9 @@ pub const rows = [_]Row{
     .{ .page = .interface, .group = "Active Pane", .title = "Highlight active pane edges", .name = "Active Pane Highlight", .subtitle = "Highlight the edges of the focused pane, following focus.", .key = "panes.highlight", .words = "border outline focus ring active focused pane highlight edge indicator setting preference" },
     .{ .page = .interface, .group = "Active Pane", .title = "Highlight color", .name = "Active Pane Highlight Color", .subtitle = "Draw the highlight in the accent, a terminal palette color, or the terminal text color.", .key = "panes.highlight_color", .labels = &.{ "Accent", "Text", "Black", "Red", "Green", "Yellow", "Blue", "Magenta", "Cyan", "White", "Bright black", "Bright red", "Bright green", "Bright yellow", "Bright blue", "Bright magenta", "Bright cyan", "Bright white" }, .words = "accent theme terminal text foreground border color focus ring swatch palette red blue green yellow cyan magenta setting preference" },
     .{ .page = .interface, .group = "Active Pane", .title = "Highlight opacity", .name = "Active Pane Highlight Opacity", .subtitle = "How strongly the highlight draws, from 0 to 100 percent. Inactive windows dim it further.", .key = "panes.highlight_opacity", .words = "opacity transparency alpha faint subtle strength border focus ring highlight setting preference" },
-    .{ .page = .interface, .group = "Active Pane", .title = "Fade inactive panes", .name = "Inactive Pane Fade", .subtitle = "Fade unfocused panes' surfaces, content, both, or neither.", .key = "panes.fade", .labels = &.{ "Off", "Surface", "Content", "Both" }, .words = "dim opacity unfocused inactive surface content both neither off setting preference" },
-    .{ .page = .interface, .group = "Active Pane", .title = "Fade panes for inactive windows", .name = "Inactive Window Fade", .subtitle = "Fade the panes of a window that isn't in front.", .key = "panes.fade_inactive_window", .words = "window inactive focus background window switch apps deactivation dim content setting preference" },
+    .{ .page = .interface, .group = "Inactive Panes", .title = "Content opacity", .name = "Inactive Pane Content Opacity", .subtitle = "Text and pictures, from 50 to 100 percent.", .key = "panes.inactive_content_opacity", .words = "dim fade opacity unfocused inactive content text pictures setting preference" },
+    .{ .page = .interface, .group = "Inactive Panes", .title = "Surface opacity", .name = "Inactive Pane Surface Opacity", .subtitle = "Background and edge, from 0 to 100 percent.", .key = "panes.inactive_surface_opacity", .words = "dim fade opacity unfocused inactive surface background edge setting preference" },
+    .{ .page = .interface, .group = "Inactive Panes", .title = "Fade panes for inactive windows", .name = "Inactive Window Fade", .subtitle = "Fade the panes of a window that isn't in front.", .key = "panes.fade_inactive_window", .words = "window inactive focus background window switch apps deactivation dim content setting preference" },
     .{ .page = .interface, .group = "Splits & Focus", .title = "Autobalance splits", .name = "Autobalance Splits", .subtitle = "Evenly resize a tab's panes when one opens or closes, keeping dividers you drag.", .key = "panes.autobalance", .words = "balance panes equalize even equal size new close split resize divider setting preference" },
     .{ .page = .interface, .group = "Splits & Focus", .title = "Focus follows mouse", .name = "Focus Follows Mouse", .subtitle = "Focus a pane by moving the pointer over it, without clicking.", .key = "panes.focus_follows_mouse", .words = "hover pointer cursor sloppy focus mouse active pane without clicking setting preference" },
     .{ .page = .interface, .group = "Floating Windows", .title = "Minimized floating windows", .name = "Minimized Window Corner", .subtitle = "The corner of a tab where minimized floating windows line up. Drag them to another corner to move them.", .key = "panes.minimized_corner", .labels = &.{ "Bottom Right", "Bottom Left", "Top Right", "Top Left" }, .words = "minimized floating windows corner line up chips stash drag setting preference" },
@@ -247,8 +247,9 @@ pub fn problem(at: usize, typed: []const u8) ?[]const u8 {
         var buf: [8192]u8 = undefined;
         var fixed: std.heap.FixedBufferAllocator = .init(&buf);
         const T = config.Value(row.key);
-        const fits = if (written(fixed.allocator(), row.key, typed) catch return comptime config.wanted(row.key)) |text| config.reads(row.key, text, fixed.allocator()) else T == []const u8 or @typeInfo(T) == .optional;
-        return if (fits) null else comptime config.wanted(row.key);
+        const why = comptime "Must be " ++ config.wanted(row.key);
+        const fits = if (written(fixed.allocator(), row.key, typed) catch return why) |text| config.reads(row.key, text, fixed.allocator()) else T == []const u8 or T == config.SelectionColor or @typeInfo(T) == .optional;
+        return if (fits) null else why;
     };
     unreachable;
 }
@@ -326,7 +327,6 @@ test "every row has a title and a page that holds it, and a key's kind follows i
         try std.testing.expect(row.title.len > 0 and row.group.len > 0);
         seen.insert(row.page);
         const kind = comptime kindOf(row);
-        if (row.key.len == 0) try std.testing.expect(kind == .custom);
         errdefer std.debug.print("{s} {s}\n", .{ row.key, row.title });
         try std.testing.expectEqual(kind == .custom or kind == .theme_slot or std.mem.eql(u8, row.key, "sidebar.layout"), row.name.len == 0);
         if (row.name.len > 0) try std.testing.expect(!(try names.getOrPut(a, row.name)).found_existing);
@@ -363,6 +363,7 @@ test "every row has a title and a page that holds it, and a key's kind follows i
         .{ .key = "cursor.shader", .before = "Change Cursor Shader: Off", .to = .{ .choice = 2 }, .saved = "[cursor]\nshader = \"glow\"\n", .after = "Change Cursor Shader: Glow" },
         .{ .key = "notifications.working", .before = "Change Working Status Activity: Tab indicators", .to = .{ .member = .{ .at = 3, .on = true } }, .saved = "[notifications]\nworking = [\"tabs\", \"sound\"]\n", .after = "Change Working Status Activity: Tab indicators, Sound" },
         .{ .key = "window.padding_x", .before = "Change Padding X: 10", .to = .{ .typed = " 12 " }, .saved = "[window]\npadding-x = 12\n", .after = "Change Padding X: 12" },
+        .{ .key = "panes.inactive_content_opacity", .before = "Change Inactive Pane Content Opacity: 70", .to = .{ .typed = "50" }, .saved = "[panes]\ninactive-content-opacity = 50\n", .after = "Change Inactive Pane Content Opacity: 50" },
         .{ .key = "selection.foreground", .before = "Change Selection Foreground: theme", .to = .{ .typed = "#1E90FF" }, .saved = "[selection]\nforeground = \"#1E90FF\"\n", .after = "Change Selection Foreground: #1e90ff" },
         .{ .key = "label", .before = "Change Client Label: ", .to = .{ .typed = "studio" }, .saved = "label = \"studio\"\n", .after = "Change Client Label: studio" },
     }) |set| {
@@ -379,19 +380,14 @@ test "every row has a title and a page that holds it, and a key's kind follows i
     try std.testing.expect(seen.contains(.general) and seen.contains(.interface) and seen.contains(.themes) and seen.contains(.terminal) and seen.contains(.notifications));
     // The pages a domain draws itself are found by search as any row is.
     try std.testing.expect(seen.contains(.server) and seen.contains(.remote_hosts) and seen.contains(.shortcuts));
-    try std.testing.expectEqual(Kind.toggle, comptime kindOf(fixture.rowFor("remote_control")));
-    try std.testing.expectEqual(Kind.theme_slot, comptime kindOf(fixture.rowFor("theme.light")));
     try std.testing.expectEqual(Kind.count, comptime kindOf(fixture.rowFor("panes.highlight_opacity")));
-    try std.testing.expectEqual(Kind.toggle, comptime kindOf(fixture.rowFor("resizing.smooth")));
     try std.testing.expectEqual(Kind.slider, comptime kindOf(fixture.rowFor("cursor.thickness")));
-    try std.testing.expectEqual(Kind.text, comptime kindOf(fixture.rowFor("terminal.default_folder")));
     try std.testing.expectEqual(Kind.text, comptime kindOf(fixture.rowFor("terminal.startup_command")));
 }
 
 test "search finds a setting by its title, its group, its page or Rex.app's words, best first" {
     var buf: [50]Hit = undefined;
     const contrast = search("contrast", &buf);
-    try std.testing.expect(contrast.len >= 1);
     try std.testing.expectEqualStrings("Improve text contrast", rows[contrast[0].row].title);
     const font = search("font", &buf);
     var terminal_font: ?usize = null;

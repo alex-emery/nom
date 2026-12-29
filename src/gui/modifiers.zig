@@ -7,8 +7,8 @@ const keys = @import("../term/keys.zig");
 
 /// The press a key event is: its modifiers, the physical key's W3C code,
 /// and the name rex gives it: a named key's, else the character the key
-/// types with no modifier on the layout it was pressed in. `buf` holds the
-/// name's bytes.
+/// types with no modifier on the layout it was pressed in, and the one it
+/// types as pressed. `buf` holds the bytes of both.
 pub fn pressOf(ctrl: *c.GtkEventControllerKey, keyval: c.guint, keycode: c.guint, state: c.GdkModifierType, buf: *[8]u8) keymap.Press {
     const code = keys.codeOfEvdev(keycode -% 8) orelse "";
     var name: []const u8 = keymap.nameOfCode(code) orelse "";
@@ -21,7 +21,9 @@ pub fn pressOf(ctrl: *c.GtkEventControllerKey, keyval: c.guint, keycode: c.guint
         if (cp < 128) cp = std.ascii.toLower(@intCast(cp));
         if (cp != 0) name = buf[0 .. std.unicode.utf8Encode(cp, buf) catch 0];
     }
+    const typed = c.gdk_keyval_to_unicode(keyval);
     var out = press(state);
+    if (typed > ' ') out.typed = buf[4..][0 .. std.unicode.utf8Encode(@intCast(@min(typed, 0x10ffff)), buf[4..]) catch 0];
     out.code = code;
     out.name = name;
     return out;

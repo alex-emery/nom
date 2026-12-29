@@ -68,9 +68,6 @@ pub const Page = struct {
         self.win.askServer(self.box, false);
     }
 
-    /// The row as the own host is now: Stop where the server is on this
-    /// computer's socket (rex refuses it elsewhere), Restart where
-    /// nom could start the server again.
     pub fn follow(self: *Page) void {
         const own = self.win.store.ownHost();
         const up = if (own) |h| h.isUp() else false;

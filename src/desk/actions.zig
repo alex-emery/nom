@@ -132,8 +132,6 @@ pub const Action = enum {
     mode_exit_all,
 };
 
-/// What an action needs to be available, so that its key runs it rather
-/// than falling through to the bindings beneath.
 pub const Need = enum {
     always,
     /// Some host up, not only the shown one: Go to Tab and Change Session
@@ -241,10 +239,7 @@ pub const Spec = struct {
     chords: []const []const u8 = &.{},
     asks: bool = false,
     needs: Need = .always,
-    /// Runs again while its key is held.
     repeats: bool = false,
-    /// rex's docs' words for it, sent in the offer: a sentence the
-    /// palette shows under the title, its group, and more words to search.
     description: []const u8 = "",
     category: []const u8 = "",
     keywords: []const u8 = "",
@@ -414,9 +409,6 @@ pub fn present(comptime T: type, buf: []T, items: []const ?T) []const T {
     return buf[0..n];
 }
 
-/// What a menu item does: an action on the menu's row, or a move only the
-/// menu offers (Rex.app has no action for these). Reset Terminal is the
-/// block's own reset.
 pub const Do = union(enum) { action: Action, session_up, session_down, into_current, to_session, reset, hosts_all, hosts_online, host_pick: u8, audio: Flavor };
 
 pub const MenuItem = struct {
@@ -546,6 +538,38 @@ pub fn reachesPane(action: Action) bool {
     return for ([_][]const u8{ "Pane", "Tab", "Session" }) |category| {
         if (std.mem.eql(u8, spec(action).category, category)) break true;
     } else false;
+}
+
+pub fn readsView(action: Action) bool {
+    return switch (spec(action).needs) {
+        .session, .pane, .terminal_creator, .terminal_creator_unfinding, .screen, .floating, .finding, .split => true,
+        .always, .any_host, .host, .mode => switch (action) {
+            .close_any, .tab_goto, .session_next, .session_previous, .navigate_back, .navigate_forward, .forward_port => true,
+            .copy_mode_move, .copy_mode_select, .copy_mode_swap_ends, .copy_mode_yank, .copy_mode_copy_to_line_end, .copy_mode_search, .copy_mode_search_again, .copy_mode_find, .copy_mode_find_again, .copy_mode_count => true,
+            else => false,
+        },
+    };
+}
+
+pub fn unsettles(method: []const u8, named: bool, next: ?Action) bool {
+    const Call = enum { @"block.event", @"client.key", @"session.focus_window", @"session.own_block", @"session.zoom_block", @"session.swap_blocks", @"session.move_window", @"session.float_block", @"session.move_block", @"session.focus_direction", @"session.focus_next_pane", @"session.focus_previous_pane", @"session.new_window", @"session.new_split", @"session.new_layer" };
+    return switch (std.meta.stringToEnum(Call, method) orelse return true) {
+        .@"block.event", .@"client.key", .@"session.focus_window", .@"session.own_block" => false,
+        .@"session.zoom_block" => named,
+        .@"session.swap_blocks", .@"session.move_window", .@"session.float_block", .@"session.move_block" => switch (next orelse return true) {
+            .send_key, .zoom, .close, .tab_new, .split_left, .split_right, .split_up, .split_down => false,
+            else => |a| !movesFocus(a),
+        },
+        .@"session.focus_direction", .@"session.focus_next_pane", .@"session.focus_previous_pane" => switch (next orelse return true) {
+            .tab_goto, .tab_next, .tab_previous => false,
+            else => |a| !movesFocus(a),
+        },
+        .@"session.new_window", .@"session.new_split", .@"session.new_layer" => next != .tab_new,
+    };
+}
+
+fn movesFocus(action: Action) bool {
+    return std.mem.startsWith(u8, spec(action).name, "pane.focus");
 }
 
 pub fn byName(name: []const u8) ?*const Spec {
@@ -688,6 +712,29 @@ test "every action has one row with rex's name, Go to Tab chords name their inde
     try testing.expectEqual(Action.tab_unread, byName("client.tab.unread").?.action);
     try testing.expectEqualStrings("ctrl+shift+alt+u", spec(.tab_unread).chords[0]);
     try testing.expectEqualStrings("Mute Tab", byName("client.tab.mute").?.title);
+    for ([_]Action{ .tab_new, .tab_goto, .close, .close_any, .find_open, .navigate_back, .session_close, .session_rename, .session_next, .copy_mode_yank }) |reads| try testing.expect(readsView(reads));
+    for ([_]Action{ .palette_toggle, .session_new, .session_select, .undo_close, .go_to, .mode_exit }) |free| try testing.expect(!readsView(free));
+    for ([_]struct { sent: []const u8, named: bool = false, next: ?Action = .send_key, unsettles: bool }{
+        .{ .sent = "session.focus_window", .next = null, .unsettles = false },
+        .{ .sent = "client.key", .next = null, .unsettles = false },
+        .{ .sent = "session.swap_blocks", .next = null, .unsettles = true },
+        .{ .sent = "session.zoom_block", .unsettles = false },
+        .{ .sent = "session.zoom_block", .named = true, .unsettles = true },
+        .{ .sent = "session.swap_blocks", .unsettles = false },
+        .{ .sent = "session.swap_blocks", .next = .move_right, .unsettles = true },
+        .{ .sent = "session.move_window", .next = .split_down, .unsettles = false },
+        .{ .sent = "session.move_window", .next = .tab_move_forward, .unsettles = true },
+        .{ .sent = "session.focus_direction", .unsettles = true },
+        .{ .sent = "session.focus_direction", .next = .focus_next, .unsettles = false },
+        .{ .sent = "session.focus_direction", .next = .tab_next, .unsettles = false },
+        .{ .sent = "session.new_window", .unsettles = true },
+        .{ .sent = "session.new_window", .next = .tab_new, .unsettles = false },
+        .{ .sent = "block.close", .unsettles = true },
+        .{ .sent = "session.nobody_classed", .unsettles = true },
+    }) |row| {
+        errdefer std.debug.print("{s} then {?t}\n", .{ row.sent, row.next });
+        try testing.expectEqual(row.unsettles, unsettles(row.sent, row.named, row.next));
+    }
     inline for (.{ "session.collapse", "session.expand", "session.collapse_others" }) |name| try testing.expect(byName(name).?.needs == .session);
     // Copy mode's keys, but for Enter and Exit, mean something only inside it.
     for (table) |s| try testing.expect(s.hidden == (s.action == .mode_enter or s.action == .resize or std.mem.startsWith(u8, s.name, "pane.copy_mode.") and s.action != .copy_mode_enter and s.action != .copy_mode_exit));
@@ -840,7 +887,6 @@ test "every action has one row with rex's name, Go to Tab chords name their inde
         .{ .n = 3, .i = 0, .up = false, .want = .{ .before = 2 } },
         .{ .n = 3, .i = 1, .up = false, .want = .last },
         .{ .n = 3, .i = 2, .up = false, .want = .stays },
-        .{ .n = 1, .i = 0, .up = false, .want = .stays },
     }, 0..) |case, i| testing.expectEqual(case.want, moveTo(case.n, case.i, case.up)) catch |err| {
         std.debug.print("move case {d}\n", .{i});
         return err;

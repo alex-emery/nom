@@ -215,8 +215,8 @@ test "Find finds its match or none on a pane made taller than it opened, for tex
     defer taller.deinit();
     try taller.applyServerGeometry(10, 4, 8, 16);
     try taller.feedVT("two\r\nthree");
-    try testing.expectEqual(@as(usize, 2), taller.engine.screens.active.pages.totalPages());
-    const last_page = "three\n";
+    const shown = &taller.engine.screens.active.pages;
+    try shown.split(shown.pin(.{ .screen = .{ .y = 2 } }).?);
     const expect = struct {
         fn found(client: *@import("terminal.zig").ClientTerminal, needle: []const u8, words: []const u8) !void {
             var buf: [32]u8 = undefined;
@@ -225,9 +225,8 @@ test "Find finds its match or none on a pane made taller than it opened, for tex
             try testing.expectEqualStrings(words, client.find.?.report(&client.engine).words(&buf));
         }
     };
-    for ([_][]const u8{ "hree", "three", "tree", "trees", "street", "streets", "streeted" }, [_][]const u8{ "1/1", "1/1", "No match", "No match", "No match", "No match", "No match" }, [_]i8{ -2, -1, -2, -1, 0, 1, 2 }) |needle, words, longer| {
+    for ([_][]const u8{ "hree", "three", "tree", "trees", "street", "streets", "streeted" }, [_][]const u8{ "1/1", "1/1", "No match", "No match", "No match", "No match", "No match" }) |needle, words| {
         errdefer std.debug.print("Find {s}\n", .{needle});
-        try testing.expectEqual(@as(isize, @intCast(needle.len)), @as(isize, last_page.len) + longer);
         try expect.found(taller, needle, words);
     }
 

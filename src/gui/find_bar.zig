@@ -1,5 +1,4 @@
 //! The find bar over a terminal pane's top right corner: a search entry, the count, Find Next and Previous, and a close x.
-const std = @import("std");
 const g = @import("gobject.zig");
 const c = g.c;
 const TerminalWidget = @import("terminal_widget.zig").TerminalWidget;

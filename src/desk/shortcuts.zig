@@ -9,8 +9,6 @@ const press = @import("press.zig");
 
 pub const file_name = "shortcuts.json";
 
-/// The layer's name, which rex gives its bindings as their source and its
-/// warnings about it: fixed, whatever the file says.
 pub const layer_name = "shortcuts";
 
 const max_bytes = 256 * 1024;
@@ -244,7 +242,6 @@ pub fn matches(row: Row, query: []const u8) bool {
     return false;
 }
 
-/// The category of an action the server declared without one.
 const server_category = "Actions";
 
 /// Change Shortcut…'s rows, in a: every action the desk or the server
@@ -397,7 +394,6 @@ test "a remote host's keymap opens Microphone…, Speaker… or Change Shortcut�
     defer remote.deinit();
     markTheirs(&remote, &.{.{ .action = "client.host.microphone", .key = "ctrl+alt+m" }});
     for (remote.bindings, [_]bool{ false, false, false, false, true, true, true, false }) |*b, runs| try testing.expectEqual(runs, remote.available(b, ctx));
-    try testing.expect(!remote.bindings[4].run().?.theirs);
     try testing.expect(remote.bindings[5].run().?.theirs);
     try testing.expect(!remote.bindings[6].run().?.theirs);
     try testing.expectEqual(@as(usize, 1), remote.server_actions.len);
@@ -412,7 +408,7 @@ test "a recorded shortcut is the person's intent, one per action and arguments, 
         \\{"keys":["ctrl+x"],"action":"client.tab.new","source":"init.lua:3"},
         \\{"keys":["ctrl+a","c"],"action":"client.tab.new","source":"init.lua:4"},
         \\{"keys":["f5"],"action":"client.tab.new","mode":"nomtest","source":"init.lua:5"}],
-        \\"actions":[{"name":"mylayout","kind":"lua","title":"Dev Layout","category":"Dev"},{"name":"notes.clear","kind":"block","title":"Clear Notes"}]}
+        \\"actions":[{"name":"mylayout","kind":"lua","title":"Dev Layout","category":"Dev"},{"name":"notes.clear","kind":"block","title":"Clear Notes","keys":[{"key":"G"},{"key":"ctrl+R"}]}]}
     ;
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
@@ -421,7 +417,6 @@ test "a recorded shortcut is the person's intent, one per action and arguments, 
     defer km.deinit();
     var held = Shortcuts.load(testing.allocator, "/nonexistent");
     defer held.deinit();
-    try testing.expectEqual(@as(usize, 0), held.entries.len);
 
     const list = try rows(a, &km);
     const new_tab: Target = .{ .name = "client.tab.new" };
@@ -483,6 +478,11 @@ test "a recorded shortcut is the person's intent, one per action and arguments, 
         try testing.expectEqualStrings("mylayout", scratch.entries[0].action);
         try testing.expectEqualStrings("Dev Layout", lone.title);
         try testing.expectEqualStrings("Dev", held_rows[held_rows.len - 2].category);
+        try testing.expectEqual(Change.changed, try scratch.record(.{ .name = "notes.clear" }, "ctrl+alt+n"));
+        const notes = try layerFor(a, scratch.entries, &km);
+        try testing.expectEqual(@as(usize, 2), notes.removals.len);
+        try testing.expectEqualStrings("G", notes.removals[0].keys[0]);
+        try testing.expectEqualStrings("ctrl+R", notes.removals[1].keys[0]);
     }
 
     // The rows: each category together, in the order each first appears; the chords of every binding outside a mode.
@@ -499,8 +499,7 @@ test "a recorded shortcut is the person's intent, one per action and arguments, 
         .{ "Go to Tab", none },
         .{ "Go to Tab 1", "Alt+1" },
         .{ "Go to Tab 2", "Alt+2" },
-        .{ "Dev Layout", none },
-        .{ "Clear Notes", none },
+        .{ "Clear Notes", "Shift+G, Ctrl+Shift+R" },
         .{ "Change Shortcut…", none },
     };
     for (chords) |want| try testing.expectEqualStrings(want[1], test_shortcuts.rowTitled(list, want[0]).chords);

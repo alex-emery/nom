@@ -6,6 +6,7 @@ const font = @import("../font.zig");
 const draw = @import("../geometry.zig");
 const cells = @import("cells.zig");
 const glyph_quads = @import("glyph_quads.zig");
+const boxes = @import("../box_drawing.zig");
 const fit = @import("../../term/fit.zig");
 const Theme = @import("../../desk/theme.zig").Theme;
 const ColorsOptions = @import("../../desk/config.zig").ColorsOptions;
@@ -17,13 +18,14 @@ const GlyphBatch = struct {
     quads: [capacity]draw.Quad = undefined,
     len: usize = 0,
 
-    pub fn append(self: *GlyphBatch, src: draw.FRect, dst: draw.FRect, fg: u32, tw: u16, th: u16) void {
-        self.quads[self.len] = draw.Quad.init(src, dst, fg, tw, th);
+    pub fn append(self: *GlyphBatch, src: draw.FRect, dst: draw.FRect, fg: u32, held: *const atlas.Atlas) void {
+        self.quads[self.len] = draw.Quad.init(src, dst, fg, held.width, held.height);
+        self.quads[self.len].sheet = held.sheet;
         self.len += 1;
     }
 };
 
-pub const CellMetrics = struct { cell_w: u16, cell_h: u16, ascent: u16, font_h: u16 };
+pub const CellMetrics = struct { cell_w: u16, cell_h: u16, ascent: u16, font_h: u16, line: u16, underline: u16 };
 
 /// A painter on S, which takes a frame's quads, its clip, the glyph atlas and
 /// the program's images: gl.Renderer, or cells.zig's recording double.
@@ -35,46 +37,24 @@ pub fn Painter(comptime S: type) type {
         surface: S,
         /// The pane's set, held in its widget; a change of size swaps it there.
         fonts: *font.Held,
-        glyph_atlas: *atlas.Atlas,
         cache: font.GlyphCache,
         batch: GlyphBatch = .{},
-        atlas_generation: u64 = 1,
-        texture_ready: bool = false,
-        texture_w: u16 = 0,
-        texture_h: u16 = 0,
         scale: f32 = 1,
         theme: Theme = .{},
         ligatures: bool = false,
 
         pub fn init(alloc: std.mem.Allocator, surface: S, fonts: *font.Held) !Self {
-            const ga = try alloc.create(atlas.Atlas);
-            ga.* = atlas.Atlas.init(alloc, font.atlasWidth(fonts.set.primary().pixels), 256) catch |err| {
-                alloc.destroy(ga);
-                return err;
-            };
-            errdefer {
-                ga.deinit(alloc);
-                alloc.destroy(ga);
-            }
-            return .{
-                .alloc = alloc,
-                .surface = surface,
-                .fonts = fonts,
-                .glyph_atlas = ga,
-                .cache = .{ .alloc = alloc, .fonts = fonts, .glyph_atlas = ga },
-            };
+            return .{ .alloc = alloc, .surface = surface, .fonts = fonts, .cache = try .init(alloc, fonts) };
         }
 
         pub fn deinit(self: *Self) void {
             self.cache.deinit();
-            self.glyph_atlas.deinit(self.alloc);
-            self.alloc.destroy(self.glyph_atlas);
             self.* = undefined;
         }
 
         pub fn metrics(self: *const Self) CellMetrics {
-            const f = &self.fonts.set.faces[0];
-            return .{ .cell_w = f.cell_w, .cell_h = f.cell_h, .ascent = f.ascent, .font_h = f.font_h };
+            const grid = &self.fonts.set.faces[0].grid;
+            return .{ .cell_w = @intCast(grid.cell_width), .cell_h = @intCast(grid.cell_height), .ascent = @intCast(grid.cell_height - grid.cell_baseline), .font_h = @intFromFloat(grid.face_height), .line = @intCast(grid.underline_thickness), .underline = @intCast(grid.underline_position) };
         }
 
         pub fn setTheme(self: *Self, theme: Theme) void {
@@ -92,25 +72,25 @@ pub fn Painter(comptime S: type) type {
             if (next == self.fonts.set.primary().pixels) return;
             self.flushGlyphs();
             try self.cache.setPixelSize(next);
-            self.atlas_generation +%= 1;
-            self.texture_ready = false;
-            self.texture_w = 0;
-            self.texture_h = 0;
         }
 
         pub fn ensureTexture(self: *Self) !void {
-            if (self.texture_ready and self.texture_w == self.glyph_atlas.width and self.texture_h == self.glyph_atlas.height and !self.glyph_atlas.dirty) return;
-            self.flushGlyphs();
-            try self.surface.uploadAtlas(self.glyph_atlas.pixels, self.glyph_atlas.width, self.glyph_atlas.height, self.atlas_generation);
-            self.texture_w = self.glyph_atlas.width;
-            self.texture_h = self.glyph_atlas.height;
-            self.texture_ready = true;
-            self.glyph_atlas.dirty = false;
+            for (&self.cache.atlases.values) |*held| {
+                if (!held.dirty) continue;
+                self.flushGlyphs();
+                try self.surface.uploadAtlas(held.sheet, held.pixels, held.width, held.height);
+                held.dirty = false;
+            }
         }
 
         pub fn flushGlyphs(self: *Self) void {
             self.surface.append(self.batch.quads[0..self.batch.len]);
             self.batch.len = 0;
+        }
+
+        pub fn appendQuad(self: *Self, sheet: atlas.Sheet, src: draw.FRect, dst: draw.FRect, fg: u32) void {
+            if (self.batch.len == GlyphBatch.capacity) self.flushGlyphs();
+            self.batch.append(src, dst, fg, self.cache.atlases.getPtrConst(sheet));
         }
 
         pub fn setClip(self: *Self, rect: ?*const draw.Rect) !void {
@@ -123,13 +103,26 @@ pub fn Painter(comptime S: type) type {
         }
 
         fn shaded(self: *Self, x: f32, y: f32, w: f32, h: f32, color: u32, alpha: u8, right_alpha: ?u8, lean: f32) !void {
-            self.flushGlyphs();
-            self.batch.append(.{ .x = -1, .y = -1, .w = 0, .h = 0 }, .{ .x = x, .y = y, .w = w, .h = h }, color, 1, 1);
+            self.appendQuad(.coverage, .{ .x = -1, .y = -1, .w = 0, .h = 0 }, .{ .x = x, .y = y, .w = w, .h = h }, color);
             const q = &self.batch.quads[self.batch.len - 1];
             q.color[3] = alpha;
             q.right_alpha = right_alpha;
             q.lean = lean;
-            self.flushGlyphs();
+        }
+
+        pub fn smoothGlyph(self: *Self, cp: u21, dst: draw.FRect, fg: u32, line: u16) !void {
+            const w: u16 = @intFromFloat(dst.w);
+            const h: u16 = @intFromFloat(dst.h);
+            const key: atlas.Key = .{ .face_id = std.math.maxInt(u32) - (@as(u32, line) << 21 | cp), .variant = .regular, .glyph_id = @as(u32, w) << 16 | h };
+            const sheet = self.cache.atlases.getPtr(.coverage);
+            const entry = sheet.get(key) orelse drawn: {
+                const pixels = try self.alloc.alloc(u8, @as(usize, w) * h);
+                defer self.alloc.free(pixels);
+                boxes.coverage(cp, w, h, line, pixels);
+                break :drawn try sheet.put(self.alloc, key, w, h, 0, 0, pixels);
+            };
+            try self.ensureTexture();
+            try glyph_quads.appendRun(self, &[_]font.quads.PositionedGlyph{.{ .entry = entry }}, dst.x, dst.y, fg, dst, 1);
         }
 
         /// A generation's image at dst, showing src in the image's own pixels,
@@ -148,35 +141,33 @@ pub fn Painter(comptime S: type) type {
         fn resetAtlas(self: *Self) void {
             self.flushGlyphs();
             self.cache.reset();
-            self.atlas_generation +%= 1;
-            self.texture_ready = false;
         }
 
-        pub fn prepareGlyphs(self: *Self, text: []const u8, glyph_variant: font.Variant) !void {
-            self.cache.prepare(text, glyph_variant) catch |err| switch (err) {
+        pub fn prepareGlyphs(self: *Self, text: []const u8, glyph_variant: font.Variant, over: u2) !void {
+            self.cache.prepare(text, glyph_variant, over) catch |err| switch (err) {
                 error.CacheFull, error.AtlasFull => {
                     self.resetAtlas();
-                    try self.cache.prepare(text, glyph_variant);
+                    try self.cache.prepare(text, glyph_variant, over);
                 },
                 else => return err,
             };
         }
 
-        pub fn preparedGlyphs(self: *Self, text: []const u8, v: font.Variant, x: f32, baseline: f32, fg: u32, clip: draw.FRect, fit_scale: f32) !void {
-            const run = try font.GlyphCache.resolve(&self.cache, text, v);
+        pub fn preparedGlyphs(self: *Self, text: []const u8, v: font.Variant, over: u2, x: f32, baseline: f32, fg: u32, clip: draw.FRect, fit_scale: f32) !void {
+            const run = try font.GlyphCache.resolve(&self.cache, text, v, over);
             try glyph_quads.appendRun(self, run, x, baseline, fg, clip, fit_scale);
         }
 
-        pub fn prepareRunGlyphs(self: *Self, texts: []const []const u8, glyph_variant: font.Variant) ![]const font.quads.PositionedGlyph {
-            return self.cache.prepareRun(texts, glyph_variant) catch |err| switch (err) {
+        pub fn prepareRunGlyphs(self: *Self, texts: []const []const u8, over: []const u2, glyph_variant: font.Variant) ![]const font.quads.PositionedGlyph {
+            return self.cache.prepareRun(texts, over, glyph_variant) catch |err| switch (err) {
                 error.CacheFull => blk: {
                     self.flushGlyphs();
                     self.cache.clearShapedRuns();
-                    break :blk try self.cache.prepareRun(texts, glyph_variant);
+                    break :blk try self.cache.prepareRun(texts, over, glyph_variant);
                 },
                 error.AtlasFull => blk: {
                     self.resetAtlas();
-                    break :blk try self.cache.prepareRun(texts, glyph_variant);
+                    break :blk try self.cache.prepareRun(texts, over, glyph_variant);
                 },
                 else => return err,
             };
@@ -184,12 +175,20 @@ pub fn Painter(comptime S: type) type {
 
         pub fn render(self: *Self, viewport: *const model.Viewport, placement: fit.Fit, framebuffer_w: u32, framebuffer_h: u32, font_px: u16, display_scale: f32, cursor: cells.CursorLook, text_colors: ColorsOptions, preedit: ?pane_paint.Preedit, link: ?links.Span, look: cells.SelectionLook, padding: pane_paint.Extend) !cells.Drawn {
             try self.setScale(font_px, display_scale);
-            try self.surface.begin(framebuffer_w, framebuffer_h);
             errdefer {
                 self.batch.len = 0;
                 self.surface.discard();
             }
-            const drawn = try cells.drawViewport(self, viewport, placement, framebuffer_w, framebuffer_h, cursor, text_colors, self.ligatures, preedit, link, look, padding);
+            var emptied = false;
+            const drawn = while (true) {
+                try self.surface.begin(framebuffer_w, framebuffer_h);
+                break cells.drawViewport(self, viewport, placement, framebuffer_w, framebuffer_h, cursor, text_colors, self.ligatures, preedit, link, look, padding) catch |err| {
+                    if (err != error.AtlasFull or emptied) return err;
+                    emptied = true;
+                    self.resetAtlas();
+                    continue;
+                };
+            };
             self.flushGlyphs();
             return drawn;
         }

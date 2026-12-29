@@ -5,9 +5,6 @@ const Toast = toasts.Toast;
 const upload = @import("../rex/upload.zig");
 const Bytes = @import("diagnostics.zig").Bytes;
 
-/// The host path download_begin asks for: a file link's path,
-/// percent-decoded, or a plain path as printed (rex resolves ~ and a
-/// relative path). Null for a link with no path or a bad escape.
 pub fn downloadPath(buf: []u8, link: []const u8) ?[]const u8 {
     if (!std.ascii.startsWithIgnoreCase(link, "file://")) return link;
     const rest = link["file://".len..];

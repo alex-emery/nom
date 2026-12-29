@@ -3,9 +3,12 @@ const std = @import("std");
 const model = @import("../../term/model.zig");
 const fit = @import("../../term/fit.zig");
 const draw = @import("../geometry.zig");
+const atlas = @import("../atlas.zig");
 const font = @import("../font.zig");
 const box_drawing = @import("../box_drawing.zig");
 const pane_paint = @import("../../desk/pane_paint.zig");
+const links = @import("../../term/links.zig");
+const ColorsOptions = @import("../../desk/config.zig").ColorsOptions;
 const Painter = @import("terminal.zig").Painter;
 const CursorLook = @import("cells.zig").CursorLook;
 
@@ -59,10 +62,12 @@ pub const RecordingSurface = struct {
         rect: [4]f32,
         uv: [4]f32,
         color: u32,
+        sheet: atlas.Sheet,
     };
     const Call = union(enum) { quad: Quad, image: u64, clip: ?draw.Rect };
 
     calls: std.ArrayList(Call) = .empty,
+    batches: usize = 0,
     alloc: std.mem.Allocator = undefined,
 
     pub fn init(alloc: std.mem.Allocator) !*RecordingSurface {
@@ -76,21 +81,24 @@ pub const RecordingSurface = struct {
         self.alloc.destroy(self);
     }
 
-    pub fn begin(_: *RecordingSurface, _: u32, _: u32) !void {}
+    pub fn begin(self: *RecordingSurface, _: u32, _: u32) !void {
+        self.calls.clearRetainingCapacity();
+    }
     pub fn discard(_: *RecordingSurface) void {}
     pub fn setClip(self: *RecordingSurface, rect: ?*const draw.Rect) !void {
         try self.calls.append(self.alloc, .{ .clip = if (rect) |r| r.* else null });
     }
     pub fn append(self: *RecordingSurface, quads: []const draw.Quad) void {
+        self.batches += 1;
         for (quads) |q| {
             const color: u32 = (@as(u32, q.color[0]) << 16) | (@as(u32, q.color[1]) << 8) | q.color[2];
-            self.calls.append(self.alloc, .{ .quad = .{ .rect = q.position, .uv = q.uv, .color = color } }) catch {};
+            self.calls.append(self.alloc, .{ .quad = .{ .rect = q.position, .uv = q.uv, .color = color, .sheet = q.sheet } }) catch {};
         }
     }
     pub fn drawImage(self: *RecordingSurface, generation: u64, _: draw.FRect, _: draw.FRect) void {
         self.calls.append(self.alloc, .{ .image = generation }) catch {};
     }
-    pub fn uploadAtlas(_: *RecordingSurface, _: []const u8, _: u16, _: u16, _: u64) !void {}
+    pub fn uploadAtlas(_: *RecordingSurface, _: atlas.Sheet, _: []const u8, _: u16, _: u16) !void {}
 };
 
 pub const Painting = struct {
@@ -101,7 +109,10 @@ pub const Painting = struct {
     recording: *RecordingSurface,
     painter: Painter(*RecordingSurface),
     cols_cut_at_left: u16,
+    fit_scale: f32,
     preedit: ?pane_paint.Preedit,
+    text_colors: ColorsOptions,
+    link: ?links.Span,
 
     pub fn open(self: *Painting, alloc: std.mem.Allocator) !void {
         self.sets = .{ .alloc = alloc };
@@ -112,7 +123,10 @@ pub const Painting = struct {
         errdefer self.recording.deinit();
         self.painter = try Painter(*RecordingSurface).init(alloc, self.recording, &self.fonts);
         self.cols_cut_at_left = 0;
+        self.fit_scale = 1;
         self.preedit = null;
+        self.text_colors = .{};
+        self.link = null;
     }
 
     pub fn close(self: *Painting) void {
@@ -123,7 +137,6 @@ pub const Painting = struct {
     }
 
     pub fn frame(self: *Painting, v: *const model.Viewport, scale: f32, cursor: CursorLook) ![]const RecordingSurface.Call {
-        self.recording.calls.clearRetainingCapacity();
         try self.painter.setScale(px, scale);
         const m = self.painter.metrics();
         const width = @as(u32, m.cell_w) * v.cols;
@@ -132,7 +145,8 @@ pub const Painting = struct {
         placement.x = -@as(i32, self.cols_cut_at_left) * m.cell_w;
         placement.first_col = self.cols_cut_at_left;
         placement.cols -= self.cols_cut_at_left;
-        _ = try self.painter.render(v, placement, width, height, px, scale, cursor, .{}, self.preedit, null, .{}, .{});
+        placement.scale = self.fit_scale;
+        _ = try self.painter.render(v, placement, width, height, px, scale, cursor, self.text_colors, self.preedit, self.link, .{}, .{});
         return self.recording.calls.items;
     }
 };

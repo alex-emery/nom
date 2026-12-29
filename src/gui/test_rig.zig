@@ -22,6 +22,7 @@ const watch = @import("../watch.zig");
 const prefs = @import("../desk/prefs.zig");
 const application = @import("application.zig");
 const save_mod = @import("save.zig");
+const rgbaOf = @import("settings_themes.zig").rgbaOf;
 const Window = @import("window.zig").Window;
 const Wakes = @import("wakes.zig").Wakes;
 const TerminalWidget = @import("terminal_widget.zig").TerminalWidget;
@@ -959,15 +960,13 @@ pub const PluginRuns = struct {
     }
 };
 
-pub const PaneMarked = struct {
+pub const NoticeGone = struct {
     win: *Window,
     block: api.BlockId,
-    class: [*:0]const u8,
-    want: bool = true,
 
-    pub fn reached(s: PaneMarked) bool {
+    pub fn reached(s: NoticeGone) bool {
         const frame = s.win.tabs.frames.get(s.block) orelse return false;
-        return frame.pill.marked(s.class) == s.want;
+        return !frame.pill.marked("nom-pill-notice");
     }
 };
 
@@ -1234,6 +1233,10 @@ pub fn expectIconsShown(win: *Window) !void {
     }
 }
 
+pub fn scriptsRan(win: *Window) bool {
+    return win.scripts.items.len == 0;
+}
+
 pub fn typingRested(win: *Window) bool {
     return win.keyless == .rested;
 }
@@ -1465,16 +1468,21 @@ pub const Pixels = struct {
     height: usize,
 
     pub fn read(widget: *c.GtkWidget) !Pixels {
+        return over(null, widget);
+    }
+
+    pub fn over(ground: ?u24, widget: *c.GtkWidget) !Pixels {
         const paintable = c.gtk_widget_paintable_new(widget).?;
         defer g.unref(paintable);
         const width: f32 = @floatFromInt(c.gdk_paintable_get_intrinsic_width(@ptrCast(paintable)));
         const height: f32 = @floatFromInt(c.gdk_paintable_get_intrinsic_height(@ptrCast(paintable)));
+        const viewport: c.graphene_rect_t = .{ .origin = .{ .x = 0, .y = 0 }, .size = .{ .width = width, .height = height } };
         const snapshot = c.gtk_snapshot_new().?;
+        if (ground) |color| c.gtk_snapshot_append_color(snapshot, &rgbaOf(color), &viewport);
         c.gdk_paintable_snapshot(@ptrCast(paintable), @ptrCast(snapshot), width, height);
         const node = c.gtk_snapshot_free_to_node(snapshot) orelse return error.TestNoFrame;
         defer c.gsk_render_node_unref(node);
         const renderer = c.gtk_native_get_renderer(c.gtk_widget_get_native(widget)).?;
-        const viewport: c.graphene_rect_t = .{ .origin = .{ .x = 0, .y = 0 }, .size = .{ .width = width, .height = height } };
         const texture = c.gsk_renderer_render_texture(renderer, node, &viewport).?;
         errdefer g.unref(texture);
         const w: usize = @intCast(c.gdk_texture_get_width(texture));
@@ -1553,10 +1561,14 @@ pub fn logCount(needle: []const u8) !usize {
 
 /// Whether a colour a frame drew is the one wanted, each channel within 16.
 pub fn near(got: u24, want: u24) bool {
+    return within(got, want, 16);
+}
+
+pub fn within(got: u24, want: u24, levels: u32) bool {
     inline for (.{ 16, 8, 0 }) |shift| {
         const x: i32 = @intCast((got >> shift) & 0xff);
         const y: i32 = @intCast((want >> shift) & 0xff);
-        if (@abs(x - y) > 16) return false;
+        if (@abs(x - y) > levels) return false;
     }
     return true;
 }
@@ -1595,7 +1607,7 @@ const probe_source =
     \\    out.write('\x1b_Ga=T,i=7,f=32,s=4,v=4,c=2,r=1,z=0,C=1;/wAA//8AAP//AAD//wAA//8AAP//AAD//wAA//8AAP//AAD//wAA//8AAP//AAD//wAA//8AAP//AAD//wAA/w==\x1b\\')
     \\    out.write('\r\n\u2588\r')
     \\    out.write('\x1b_Ga=T,f=100,c=2,r=1,z=-1,C=1;iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNg+M8AAAICAQB7CYF4AAAAAElFTkSuQmCC\x1b\\')
-    \\    out.write('\r\n\r\n')
+    \\    out.write('\x1b[4G\uf5ee\x1b[6G\N{WHITE HEAVY CHECK MARK}\r\n\r\n')
     \\out.write('match one\r\nmatch two\r\nmatch three\r\n' if 'find' in mode else '')
     \\out.write('\x1b]8;;https://example.org/osc\x1b\\osc-link\x1b]8;;\x1b\\ \x1b]8;;ssh://example.invalid/\x1b\\ssh-link\x1b]8;;\x1b\\ /tmp/nom-probe-file\r\n' if 'link' in mode else '')
     \\for q in (['\x1b]11;?\x07', '\x1b]4;1;?\x07'] if 'ask' in mode else []):

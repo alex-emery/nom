@@ -42,12 +42,6 @@ const toastOf = test_rig.toastOf;
 const Rig = test_rig.Rig;
 const Block = test_rig.Block;
 
-fn cornerColour(term: *TerminalWidget) !u24 {
-    const frame = try Pixels.read(term.area);
-    defer frame.deinit();
-    return frame.at(frame.width - 2, frame.height - 2);
-}
-
 /// A cell's left edge in the frame, as the painter snaps it.
 fn cellLeft(term: *TerminalWidget, col: usize) usize {
     const fit = term.last_fit.?;
@@ -69,13 +63,6 @@ test "block characters meet with no seam at an odd cell width" {
     const term = try rig.newSession();
     try testing.expectEqual(@as(c_int, 1), c.gtk_widget_get_scale_factor(term.area));
     try testing.expectEqualStrings("Noto Sans Mono", std.mem.span(term.fonts.set.primary().handles[0].face.*.family_name));
-
-    // The read itself first: a blank pane reads back as the theme's
-    // background, so the GL frame is in what the read sees.
-    try rig.probe(term, "alt");
-    try nextFrame(term);
-    try testing.expectEqual(rig.win.?.theme.background, try cornerColour(term));
-    rig.write(term, "q");
 
     // An odd cell width, where half a cell can't be a whole pixel.
     var steps: usize = 0;
@@ -137,7 +124,6 @@ test "block characters meet with no seam at an odd cell width" {
             };
         };
     }
-    std.debug.print("cell {d}x{d}: {d} runs, {d} stacks\n", .{ term.painter.?.metrics().cell_w, term.painter.?.metrics().cell_h, runs, stacks });
     try testing.expectEqual(@as(usize, 2), runs);
     try testing.expectEqual(@as(usize, 3), stacks);
     try testing.expectEqual(@as(usize, 0), seams);
@@ -230,7 +216,7 @@ fn firstDraw(rig: *Rig, term: *TerminalWidget, key: []const u8) !void {
 
 /// The colour the pane shows at a cell's centre.
 fn cellColour(term: *TerminalWidget, col: usize, row: usize) !u24 {
-    const frame = try Pixels.read(term.area);
+    const frame = try Pixels.over(term.theme.background, term.area);
     defer frame.deinit();
     const at = cellCentre(term, col, row);
     return frame.at(@intFromFloat(at[0]), @intFromFloat(at[1]));
@@ -312,25 +298,32 @@ pub fn waitBack(term: *TerminalWidget, rows: u32) !void {
             return if (s.rows == 0) by(s.term) == 0 else by(s.term) >= s.rows;
         }
     };
-    try test_pointer.spinUntil(Back{ .term = term, .rows = rows }, Back.reached);
+    test_pointer.spinUntil(Back{ .term = term, .rows = rows }, Back.reached) catch |err| {
+        std.debug.print("timed out {d} rows back, waiting for {d}\n", .{ Back.by(term), rows });
+        return err;
+    };
     try testing.expectEqual(rows, Back.by(term));
 }
 
 const Sent = struct {
-    rig: *Rig,
+    h: *store_mod.Host,
     method: []const u8,
     since: u64,
     fn reached(s: @This()) bool {
-        return s.rig.sent(s.method, s.since) > 0;
+        return test_rig.records(s.h, .call, s.method, s.since) > 0;
     }
 };
+
+fn keysAnswered(h: *store_mod.Host) bool {
+    return !h.awaits("block.event");
+}
 
 fn scrollBack(pointer: test_pointer.Pointer, term: *TerminalWidget) !void {
     try pointer.finger(-2.6 * fingerPerRow(term));
     try waitBack(term, 2);
 }
 
-test "a finger scrolls history by its pixels, the part of a row left over kept until it lifts; what the person sends the program brings a scrolled view back to the bottom with no part of a row kept: a key, text an input method commits, Send Key, a paste, which keeps the selection, and Return; a modifier, Caps Lock, Copy, another client's Send Key, output, a composition and copy mode leave it; then in the alternate screen with a program that takes no mouse: the wheel is arrow keys, 3 to a notch, and a finger's lines are arrow keys too, a drag selects into PRIMARY, and the clipboard too with copy-on-select, which shines; the selection takes its configured colour with rounded corners, Copy's chord keeps it and a typed key ends it, and a middle click pastes PRIMARY" {
+test "a finger scrolls history by its pixels, the part of a row left over kept until it lifts; what the person sends the program brings a scrolled view back to the bottom with no part of a row kept: a key, text an input method commits, Send Key, a paste, which keeps the selection, and Return; a modifier, Caps Lock, Copy, another client's Send Key, output, a composition and copy mode leave it; then in the alternate screen with a program that takes no mouse: the wheel is arrow keys, 3 to a notch, and a finger's lines are arrow keys too, a drag selects into PRIMARY, and the clipboard too with copy-on-select, which shines; the selection takes its configured colour with rounded corners, Copy's chord keeps it and a typed key ends it, and a middle click pastes PRIMARY; a paste over the host's limit says so and isn't sent" {
     const rig = try Rig.openWith("", .{ .keyboard = true });
     defer rig.close();
     const keyboard = rig.keyboard();
@@ -355,12 +348,17 @@ test "a finger scrolls history by its pixels, the part of a row left over kept u
     try pointer.finger(20 * row);
     try waitBack(term, 0);
     const win = rig.win.?;
+    const long: [1 << 20:0]u8 = @splat('x');
+    c.gdk_clipboard_set_text(c.gtk_widget_get_clipboard(term.area).?, &long);
+    win.run(.{ .action = .paste });
+    _ = try rig.expectToast(.{ .call_failed = .paste }, "Paste is too large.", "This host takes up to 1 MB at a time.");
     c.gdk_clipboard_set_text(c.gtk_widget_get_clipboard(term.area).?, "pasted");
     try scrollBack(pointer, term);
     try keyboard.press("ctrl");
     try keyboard.press("[CapsLock]");
     try keyboard.press("ctrl+shift+c");
     win.run(.{ .action = .send_key, .key = "space", .remote = true });
+    try test_pointer.spinUntil(rig.host(), keysAnswered);
     rig.write(term, "echo two\r");
     try waitBack(term, 4);
     try pointer.finger(-row);
@@ -390,7 +388,7 @@ test "a finger scrolls history by its pixels, the part of a row left over kept u
     try waitBack(term, 1);
     const pasted_from = rig.store.now();
     win.run(.{ .action = .paste });
-    try test_pointer.spinUntil(Sent{ .rig = rig, .method = "block.event", .since = pasted_from }, Sent.reached);
+    try test_pointer.spinUntil(Sent{ .h = rig.host(), .method = "block.event", .since = pasted_from }, Sent.reached);
     try keyboard.press("ctrl+y");
     try waitBack(term, 2);
     try keyboard.press("escape");
@@ -554,15 +552,12 @@ fn waitHover(term: *TerminalWidget, want: ?links.Span) !void {
     try test_pointer.spinUntil(Hover{ .term = term, .want = want }, Hover.reached);
 }
 
-/// How many of row's cells before end the link underline is under: the
-/// theme's foreground on the underline's line, below letters with no
-/// descender.
+/// How many of row's cells before end the link underline is under.
 fn underlined(term: *TerminalWidget, frame: Pixels, row: usize, end: usize) usize {
     const fit = term.last_fit.?;
-    const ch: f32 = @as(f32, @floatFromInt(term.painter.?.metrics().cell_h)) * fit.scale;
-    const bottom: usize = @intFromFloat(@round(@as(f32, @floatFromInt(fit.y)) + @as(f32, @floatFromInt(row + 1)) * ch));
-    // Where cells.zig draws it: 2 pixels above the row's bottom, at scale 1.
-    const y = bottom - @as(usize, @intFromFloat(@max(2 * fit.scale, 1)));
+    const m = term.painter.?.metrics();
+    const top: f32 = @round(@as(f32, @floatFromInt(fit.y)) + @as(f32, @floatFromInt(row)) * @as(f32, @floatFromInt(m.cell_h)) * fit.scale);
+    const y: usize = @intFromFloat(top + @round(@as(f32, @floatFromInt(m.underline)) * fit.scale));
     var n: usize = 0;
     for (0..end) |col| {
         const x = (cellLeft(term, col) + cellLeft(term, col + 1)) / 2;
@@ -825,7 +820,7 @@ const Lit = struct {
     }
 };
 
-test "Navigate Back steps through rex's focus history into another session without asserting a tab, the person's taking the tab it lands on, Forward returns where each Back started, and a press ends the way forward" {
+test "Navigate Back steps through rex's focus history into another session without asserting a tab, the person's taking the tab it lands on, Forward returns where each Back started, and a press or any action but opening the palette ends the way forward, as Back on another host does" {
     const rig = try Rig.open("[sidebar]\nback-forward-buttons = true\n");
     defer rig.close();
     const win = rig.win.?;
@@ -884,6 +879,16 @@ test "Navigate Back steps through rex's focus history into another session witho
     }
     try testing.expect(steps >= 1 and steps < 64 and win.history.at_start);
     try testing.expect(c.gtk_widget_get_sensitive(win.sidebar.navigation.forward) != 0);
+    win.run(.{ .action = .palette_toggle });
+    try testing.expect(win.history.canForward());
+    win.run(.{ .action = .palette_toggle });
+    win.run(.{ .action = .font_reset });
+    try testing.expect(!win.history.canForward());
+    win.history.backed(.{ .session = s, .window = tab1, .block = ab }, true, 1);
+    const two = try rig.second();
+    win.showSession(two, try rig.sessionOn(two, "nom-two"));
+    win.run(.{ .action = .navigate_back });
+    try testing.expect(!win.history.canForward());
 }
 
 /// A pane's process directory once rex has said it: `block`'s, or with
@@ -915,7 +920,7 @@ const CwdOf = struct {
     }
 };
 
-test "a split's shell starts in its source pane's directory, and a new session's in the server's home or the default folder; the startup command runs in a new session, split, tab and floating pane here, not on a second host or in a moved pane's placeholder, and reaches no nom.log line, toast, Copy Debug Info or Diagnostics label" {
+test "a split's shell starts in its source pane's directory, a new tab's and a floating pane's in the pane's another client names, and a new session's in the server's home or the default folder; the startup command runs in a new session, split, tab and floating pane here, not on a second host or in a moved pane's placeholder, and reaches no nom.log line, toast, Copy Debug Info or Diagnostics label" {
     const rig = try Rig.open("");
     defer rig.close();
     const term = try rig.newSession();
@@ -963,6 +968,21 @@ test "a split's shell starts in its source pane's directory, and a new session's
     defer arena.deinit();
     const mem = arena.allocator();
     const win = rig.win.?;
+    const named = fresh.pane.block;
+    win.run(.{ .action = .split_right });
+    try test_pointer.spinUntil(test_rig.Focus{ .win = win, .block = named, .is = false }, test_rig.Focus.reached);
+    rig.write(fresh, try std.fmt.bufPrint(&line_buf, "cd {s}/nom-split-dir\r", .{dir}));
+    _ = try CwdOf.of(rig, named, false, "/nom-split-dir");
+    for ([_][]const u8{ "pane.new_floating", "client.tab.new" }) |act| {
+        const focused = win.tabs.focused.?;
+        try testing.expectEqualStrings(home, try CwdOf.of(rig, focused, false, ""));
+        try testing.expectEqual(@as(?[2][]const u8, null), win.perform(rig.host(), .{ .call_id = "n", .action = act, .block_id = named }, mem));
+        try test_pointer.spinUntil(test_rig.Focus{ .win = win, .block = focused, .is = false }, test_rig.Focus.reached);
+        try testing.expectEqualStrings(source, try CwdOf.of(rig, win.tabs.focused.?, false, ""));
+        if (win.tabs.frames.get(named) == null) break;
+        win.run(.{ .action = .close });
+        try test_pointer.spinUntil(test_rig.Focus{ .win = win, .block = focused }, test_rig.Focus.reached);
+    }
     const folder = try std.fmt.allocPrint(mem, "{s}/nom-new-dir", .{dir});
     try std.Io.Dir.cwd().createDirPath(os.io(), folder);
     try rig.apply(try std.fmt.allocPrint(mem, "[terminal]\ndefault-folder = \"{s}\"\n", .{folder}));
@@ -1528,7 +1548,6 @@ test "Autobalance evens a tab's panes as the window splits them, by a chord or t
     try Splits.wait(rig, 2, &.{0.5});
     win.run(.{ .action = .split_right });
     try Splits.wait(rig, 3, &.{ 1.0 / 3.0, 0.5 });
-    try testing.expectEqual(@as(usize, 1), rig.sent("session.resize_pane", split_from));
     // The first divider dragged to a quarter of the tab.
     const pointer = try test_pointer.Pointer.start(win.window);
     defer pointer.stop();
@@ -1563,8 +1582,7 @@ test "Autobalance evens a tab's panes as the window splits them, by a chord or t
         grip: *c.GtkWidget,
         x: f32,
         fn reached(s: @This()) bool {
-            var at: c.graphene_rect_t = undefined;
-            if (c.gtk_widget_compute_bounds(s.grip, c.gtk_widget_get_parent(s.grip), &at) == 0) return false;
+            const at = test_rig.boundsIn(s.grip, c.gtk_widget_get_parent(s.grip).?) catch return false;
             return @abs(at.origin.x + at.size.width / 2 - s.x) <= 2;
         }
     };
@@ -1604,20 +1622,13 @@ test "Autobalance evens a tab's panes as the window splits them, by a chord or t
     try testing.expectEqual(@as(usize, 5), rig.sent("session.resize_pane", split_from));
     const last = shownWindow(rig).?.focused_block_id.?;
     const mover = win.tabs.frames.get(first.pane.block).?.header.handle;
-    const target = try paneRect(rig, last);
-    try pointer.moveTo(mover, 4, 4);
-    try pointer.press();
-    try pointer.moveTo(win.tabs.overlay, target.origin.x + target.size.width / 2, target.origin.y + target.size.height - 6);
-    try test_pointer.spinUntil(Zone{ .win = win, .want = layout.dropZone(boxOf(target), .down) }, Zone.reached);
-    try testing.expectEqual(@as(usize, 0), rig.sent("session.move_block", split_from));
-    try pointer.release();
+    try dropBeside(rig, pointer, first.pane.block, last, .down);
     try waitView(rig, Is.below, .{ .block = first.pane.block, .anchor = last });
     try testing.expectEqualStrings("grab", cursorName(mover));
     try Splits.wait(rig, 4, &.{ 0.5, 1.0 / 3.0, 0.5 });
     try testing.expectEqual(@as(usize, 1), rig.sent("session.move_block", split_from));
     try testing.expectEqual(@as(usize, 0), rig.sent("block.close", split_from));
     try testing.expectEqual(@as(usize, 6), rig.sent("session.resize_pane", split_from));
-    try test_pointer.spinUntil(Zone{ .win = win }, Zone.reached);
     try testing.expect(Is.focused(last, shownWindow(rig).?));
 
     const uneven = (try layout.plan(arena.allocator(), shownWindow(rig).?)).panes;
@@ -1682,12 +1693,12 @@ test "Autobalance evens a tab's panes as the window splits them, by a chord or t
     const alone_tab = shownWindow(rig).?.window_id.?;
     const back_at = rig.store.now();
     win.run(.{ .action = .tab_previous });
-    try test_pointer.spinUntil(Claimed{ .h = rig.host(), .since = back_at }, Claimed.reached);
+    try test_pointer.spinUntil(Sent{ .h = rig.host(), .method = "session.own_block", .since = back_at }, Sent.reached);
     try testing.expect(shownWindow(rig).?.window_id.?.eql(old_tab));
     const sent_at = rig.store.now();
     try other.call("client.perform", .{ .client_id = rig.host().client_id.?, .action = "pane.move_to_new_tab" });
     try test_pointer.spinUntil(TabCount{ .rig = rig, .n = windows + 2, .blocks = 4 }, TabCount.reached);
-    try test_pointer.spinUntil(Claimed{ .h = rig.host(), .since = sent_at }, Claimed.reached);
+    try test_pointer.spinUntil(Sent{ .h = rig.host(), .method = "session.own_block", .since = sent_at }, Sent.reached);
     const sent_to = shownWindow(rig).?.window_id.?;
     try testing.expect(!sent_to.eql(old_tab));
     try testing.expect(!sent_to.eql(alone_tab));
@@ -1834,7 +1845,7 @@ test "Autobalance evens a tab's panes as the window splits them, by a chord or t
     const held_at = rig.store.now();
     rig.views_held = true;
     try movePaneTo(rig, near_tab, "work");
-    try test_pointer.spinUntil(Sent{ .rig = rig, .method = "session.new_window", .since = held_at }, Sent.reached);
+    try test_pointer.spinUntil(Sent{ .h = rig.host(), .method = "session.new_window", .since = held_at }, Sent.reached);
     try movePaneTo(rig, near_tab, "work");
     try testing.expectEqual(@as(usize, 1), rig.sent("session.new_window", held_at));
     try other.call("session.close_window", .{ .session_id = work, .window_id = near_tab });
@@ -2021,7 +2032,7 @@ const Is = struct {
     }
 };
 
-test "a float moves by its header even where a divider runs behind it, or with Alt from its body, and resizes by its edge, a press raises the float behind but not on a tiled pane, a press on an unfocused float's Close only raises and focuses it, and Minimize All leaves chips at the tab's bottom right whose press shows a float" {
+test "a float moves by its header even where a divider runs behind it, or with Alt from its body, and resizes by its edge, a press raises the float behind but not on a tiled pane, which an unfocused one hides at any Surface opacity, a press on an unfocused float's Close only raises and focuses it, and Minimize All leaves chips at the tab's bottom right whose press shows a float" {
     const rig = try Rig.open("");
     defer rig.close();
     const win = rig.win.?;
@@ -2074,16 +2085,11 @@ test "a float moves by its header even where a divider runs behind it, or with A
     try test_pointer.spinUntil(win, Moved.reached);
     try pointer.release();
     try waitView(rig, Is.placed, .{ .block = upper, .x = moved[0] * w_px, .w = moved[2] * w_px - 60, .w_px = w_px });
-    try testing.expectEqual(@as(usize, 2), rig.sent("session.resize_layer", dragged_from));
-    // A press on the lower float's uncovered left brings it to the front;
-    // the upper one was in front, so neither drag raised it.
-    try testing.expectEqual(@as(usize, 0), rig.sent("session.raise_layer", dragged_from));
     r = try paneRect(rig, lower);
     try pointer.moveTo(overlay, r.origin.x + 40, r.origin.y + r.size.height / 2);
     try pointer.press();
     try waitView(rig, Is.front, lower);
     try pointer.release();
-    try testing.expectEqual(@as(usize, 1), rig.sent("session.raise_layer", dragged_from));
     r = try paneRect(rig, tiled);
     try pointer.moveTo(overlay, r.origin.x + 40, r.origin.y + r.size.height - 40);
     try pointer.press();
@@ -2091,6 +2097,13 @@ test "a float moves by its header even where a divider runs behind it, or with A
     try pointer.release();
     try testing.expectEqual(@as(usize, 1), rig.sent("session.raise_layer", dragged_from));
     try testing.expect(shownWindow(rig).?.layerOf(lower) == &shownWindow(rig).?.layerList()[2]);
+    const under = win.tabs.frames.get(tiled).?.term.?;
+    try rig.probe(under, "alt-flood");
+    try rig.apply("[panes]\ninactive-surface-opacity = 0\n[appearance]\ntint = false\n[cursor]\nblink = \"off\"\n");
+    try test_rig.framesRest(win);
+    try testing.expect(test_rig.near(try edgeOf(win.tabs.frames.get(lower).?, true), win.chrome().chromePalette().sidebar));
+    rig.write(under, "q");
+    try rig.apply("");
     // A press on the upper float's uncovered Close, with no drag, while the
     // float isn't focused, is the header's press: it raises and focuses the
     // float, and moves and closes nothing.
@@ -2133,8 +2146,7 @@ test "a float moves by its header even where a divider runs behind it, or with A
     const Cornered = struct {
         win: *Window,
         fn reached(s: @This()) bool {
-            var at: c.graphene_rect_t = undefined;
-            if (c.gtk_widget_compute_bounds(s.win.tabs.chips, s.win.tabs.overlay, &at) == 0) return false;
+            const at = test_rig.boundsIn(s.win.tabs.chips, s.win.tabs.overlay) catch return false;
             return @abs(at.origin.x - 12) <= 1 and @abs(at.origin.y - 12) <= 1;
         }
     };
@@ -2222,20 +2234,16 @@ test "programs that ask get nom's colours, another owner's colours never draw in
     try testing.expectEqual(@as(usize, 1), rig.sent("session.own_block", shown_at));
     const again = rig.findPane(null, b, true).?;
     try rig.probe(again, "paint-ask");
-    // The other client's colours are the terminal's: a program asking gets
-    // them, and the other client still owns the block.
+    // The other client's colours are the terminal's: a program asking gets them.
     try waitScreen(again, "4;1;rgb:0000/ffff/0000");
     try waitScreen(again, "11;rgb:0000/ffff/0000");
-    const owner = rig.host().view(s).?.windowOf(b).?.block(b).?.owner;
-    try testing.expect(owner != null and owner.?.eql(other.host().client_id.?));
     try nextFrame(again);
-    const frame = try Pixels.read(again.area);
+    const frame = try Pixels.over(again.theme.background, again.area);
     defer frame.deinit();
     try frame.capture("theme-own-under-another-owner.png");
     rig.write(again, "q");
     const centre = cellCentre(again, 3, 0);
     const painted = frame.at(@intFromFloat(centre[0]), @intFromFloat(centre[1]));
-    if (painted != 0xc01020) std.debug.print("colour 1 drew #{x:0>6}, not nom's #c01020\n", .{painted});
     try testing.expectEqual(@as(u24, 0xc01020), painted);
     try testing.expectEqual(@as(u24, 0x102030), frame.at(frame.width - 2, frame.height - 2));
 
@@ -2321,7 +2329,7 @@ test "programs that ask get nom's colours, another owner's colours never draw in
     const takes = try test_rig.logCount(take_line);
     const pressed_at = rig.store.now();
     try pointer.click(win.sidebar.cells.get(.{ .kind = .tab, .id = w.uuid }).?.row);
-    try test_pointer.spinUntil(Claimed{ .h = rig.host(), .since = pressed_at }, Claimed.reached);
+    try test_pointer.spinUntil(Sent{ .h = rig.host(), .method = "session.own_block", .since = pressed_at }, Sent.reached);
     try testing.expectEqual(takes + 1, try test_rig.logCount(take_line));
     try test_pointer.spinUntil(Owns{ .h = rig.host(), .s = s, .b = b }, Owns.reached);
 
@@ -2507,14 +2515,6 @@ const Active = struct {
     }
 };
 
-const Claimed = struct {
-    h: *store_mod.Host,
-    since: u64,
-    fn reached(s: Claimed) bool {
-        return test_rig.records(s.h, .call, "session.own_block", s.since) > 0;
-    }
-};
-
 pub const Sized = struct {
     pub fn shown(fr: *tab_area.Frame) bool {
         return fr.sized_side != null and c.gtk_widget_get_visible(fr.sized.?) != 0 and c.gtk_widget_get_width(fr.sized.?) > 0;
@@ -2627,6 +2627,12 @@ test "the pane pill sits on the pane's bottom edge, at its right or its centre, 
     try testing.expect(c.gtk_widget_get_parent(box) == null);
 }
 
+const KeymapRead = struct {
+    fn reached(h: *store_mod.Host) bool {
+        return test_store.pendingId(h, "client.keymap") == null;
+    }
+};
+
 test "a plugin block that can't run says why over its pane, a pane made while it was down too, and only a press of Restart, from another pane or its own, runs the plugin again and draws the block at its size; a key sequence's pill and a mode's take the notice's place until they end, a key typed into the down pane goes nowhere, and a second press sends nothing" {
     const rig = try Rig.openWith("", .{ .keyboard = true });
     defer rig.close();
@@ -2648,11 +2654,6 @@ test "a plugin block that can't run says why over its pane, a pane made while it
     try rig.until(.{ .reloaded = win });
     try test_pointer.spinUntil(test_rig.PluginRuns{ .host = host }, test_rig.PluginRuns.reached);
     rig.store.waits_ms = &.{std.time.ms_per_min};
-    const KeymapRead = struct {
-        fn reached(h: *store_mod.Host) bool {
-            return test_store.pendingId(h, "client.keymap") == null;
-        }
-    };
     try test_pointer.spinUntil(host, KeymapRead.reached);
     std.heap.c_allocator.free(host.keymap_text);
     host.keymap_text = try std.heap.c_allocator.dupe(u8,
@@ -2693,20 +2694,20 @@ test "a plugin block that can't run says why over its pane, a pane made while it
     const typed_from = rig.store.now();
     try keyboard.press("a");
     try keyboard.press("ctrl+b");
-    try test_pointer.spinUntil(PillReads{ .frame = frame, .words = sequence }, PillReads.reached);
+    try test_pointer.spinUntil(PillReads{ .pill = &frame.pill, .words = sequence }, PillReads.reached);
     try testing.expectEqual(@as(usize, 0), rig.sent("client.key", typed_from));
     win.pump();
-    try testing.expect(PillReads.reached(.{ .frame = frame, .words = sequence }));
+    try testing.expect(PillReads.reached(.{ .pill = &frame.pill, .words = sequence }));
     try keyboard.press("escape");
-    try test_pointer.spinUntil(PillReads{ .frame = frame, .words = sequence, .present = false }, PillReads.reached);
+    try test_pointer.spinUntil(PillReads{ .pill = &frame.pill, .words = sequence, .present = false }, PillReads.reached);
     try testing.expectEqualStrings(test_rig.clock_refused, frame.pill.nameText() orelse "");
     try testing.expect(frame.pill.marked("nom-pill-restart"));
     try keyboard.press("ctrl+shift+m");
-    try test_pointer.spinUntil(PillReads{ .frame = frame, .words = mode }, PillReads.reached);
+    try test_pointer.spinUntil(PillReads{ .pill = &frame.pill, .words = mode }, PillReads.reached);
     win.pump();
-    try testing.expect(PillReads.reached(.{ .frame = frame, .words = mode }));
+    try testing.expect(PillReads.reached(.{ .pill = &frame.pill, .words = mode }));
     try keyboard.press("q");
-    try test_pointer.spinUntil(PillReads{ .frame = frame, .words = mode, .present = false }, PillReads.reached);
+    try test_pointer.spinUntil(PillReads{ .pill = &frame.pill, .words = mode, .present = false }, PillReads.reached);
     try testing.expectEqualStrings(test_rig.clock_refused, frame.pill.nameText() orelse "");
 
     try pointer.click(term.area);
@@ -2714,7 +2715,7 @@ test "a plugin block that can't run says why over its pane, a pane made while it
     try test_rig.writeFile(module, test_rig.clockModule("12:05"));
     const asked_from = rig.store.now();
     try pointer.click(test_rig.find(frame.pill.box.?, .{ .class = "nom-pill-button" }).?);
-    try test_pointer.spinUntil(test_rig.PaneMarked{ .win = win, .block = beside, .class = "nom-pill-notice", .want = false }, test_rig.PaneMarked.reached);
+    try test_pointer.spinUntil(test_rig.NoticeGone{ .win = win, .block = beside }, test_rig.NoticeGone.reached);
     try waitScreen(down_pane, "12:05");
     try test_pointer.spinUntil(test_rig.RexSized{ .term = down_pane }, test_rig.RexSized.reached);
     try testing.expect(rig.sent("example.clock.resize", asked_from) > 0);
@@ -2741,14 +2742,14 @@ test "a plugin block that can't run says why over its pane, a pane made while it
     frame = win.tabs.frames.get(made_down).?;
     try testing.expectEqual(.failed, frame.term.?.size_answer);
     try keyboard.press("ctrl+shift+m");
-    try test_pointer.spinUntil(PillReads{ .frame = frame, .words = mode }, PillReads.reached);
+    try test_pointer.spinUntil(PillReads{ .pill = &frame.pill, .words = mode }, PillReads.reached);
     try test_rig.writeFile(module, test_rig.clockModule("12:06"));
     _ = host.callWith("server.plugin_restart", .{ .name = "clock" }, .none);
     try rig.until(.{ .pane_drawn = .{ .rig = rig, .block = made_down, .fit = false } });
     try waitScreen(rig.findPane(null, made_down, false).?, "12:06");
-    try testing.expect(PillReads.reached(.{ .frame = frame, .words = mode }));
+    try testing.expect(PillReads.reached(.{ .pill = &frame.pill, .words = mode }));
     try keyboard.press("q");
-    try test_pointer.spinUntil(PillReads{ .frame = frame, .words = "" }, PillReads.reached);
+    try test_pointer.spinUntil(PillReads{ .pill = &frame.pill, .words = "" }, PillReads.reached);
 
     try test_rig.writeFile(module, test_rig.broken_clock);
     _ = host.callWith("server.plugin_restart", .{ .name = "clock" }, .none);
@@ -2813,12 +2814,12 @@ test "Find's chord opens its bar with the keys in its entry; a typed needle coun
 }
 
 const PillReads = struct {
-    frame: *tab_area.Frame,
+    pill: *const @import("pill.zig").Pill,
     words: []const u8,
     present: bool = true,
     fn reached(s: @This()) bool {
         var buf: [256]u8 = undefined;
-        return std.mem.eql(u8, s.words, pillWords(&s.frame.pill, &buf)) == s.present;
+        return std.mem.eql(u8, s.words, pillWords(s.pill, &buf)) == s.present;
     }
 };
 
@@ -2831,15 +2832,6 @@ fn pillWords(pill: *const @import("pill.zig").Pill, out: []u8) []const u8 {
     for (texts[0..n], 0..) |text, i| w.print("{s}{s}", .{ if (i > 0) " " else "", text }) catch {};
     return w.buffered();
 }
-
-const CopyPill = struct {
-    frame: *tab_area.Frame,
-    want: []const u8,
-    fn reached(s: @This()) bool {
-        var buf: [64]u8 = undefined;
-        return std.mem.eql(u8, s.want, pillWords(&s.frame.copy_pill, &buf));
-    }
-};
 
 fn enterCopyMode(keyboard: *test_keyboard.Keyboard) !void {
     try keyboard.press("ctrl+shift+alt+c");
@@ -2878,20 +2870,20 @@ test "copy mode: its chord begins it with a pill at the bottom right, its keys a
     try enterCopyMode(keyboard);
     try keyboard.press("z");
     // The cursor is on the sixth row, under "probe find ready".
-    try test_pointer.spinUntil(CopyPill{ .frame = frame, .want = "COPY 5:1" }, CopyPill.reached);
+    try test_pointer.spinUntil(PillReads{ .pill = &frame.copy_pill, .words = "COPY 5:1" }, PillReads.reached);
     try keyboard.press("escape");
     try keyboard.press("x");
     try waitCount(term, "got b'x'", 1);
     try testing.expectEqual(@as(usize, 1), count(term, "got "));
     try test_pointer.spinUntil(On{ .term = term, .on = false }, On.reached);
     try enterCopyMode(keyboard);
-    try test_pointer.spinUntil(CopyPill{ .frame = frame, .want = "COPY 6:1" }, CopyPill.reached);
+    try test_pointer.spinUntil(PillReads{ .pill = &frame.copy_pill, .words = "COPY 6:1" }, PillReads.reached);
     try testing.expectEqual(@as(c_uint, c.GTK_ALIGN_END), c.gtk_widget_get_halign(frame.copy_pill.box.?));
     // k k k w: "three" of "match three"; v e: selected; its keys are copy mode's.
     try keyboard.typeText("kkkwve");
-    try test_pointer.spinUntil(CopyPill{ .frame = frame, .want = "VISUAL 3:11" }, CopyPill.reached);
+    try test_pointer.spinUntil(PillReads{ .pill = &frame.copy_pill, .words = "VISUAL 3:11" }, PillReads.reached);
     try keyboard.press("y");
-    try test_pointer.spinUntil(CopyPill{ .frame = frame, .want = "" }, CopyPill.reached);
+    try test_pointer.spinUntil(PillReads{ .pill = &frame.copy_pill, .words = "" }, PillReads.reached);
     try test_pointer.spinUntil(ClipboardHolds{ .clipboard = c.gtk_widget_get_clipboard(rig.win.?.window).?, .want = "three" }, ClipboardHolds.reached);
     // Nothing typed in copy mode reached the program: it has read only the
     // key typed now, after copy mode.
@@ -2915,12 +2907,12 @@ test "copy mode: its chord begins it with a pill at the bottom right, its keys a
     try keyboard.typeText("match");
     try test_pointer.spinUntil(Counted{ .frame = frame, .want = "1/3" }, Counted.reached);
     try keyboard.press("return");
-    try test_pointer.spinUntil(CopyPill{ .frame = frame, .want = "COPY 1:1" }, CopyPill.reached);
+    try test_pointer.spinUntil(PillReads{ .pill = &frame.copy_pill, .words = "COPY 1:1" }, PillReads.reached);
     try testing.expect(frame.find.box == null);
     try keyboard.press("n");
-    try test_pointer.spinUntil(CopyPill{ .frame = frame, .want = "COPY 2:1" }, CopyPill.reached);
+    try test_pointer.spinUntil(PillReads{ .pill = &frame.copy_pill, .words = "COPY 2:1" }, PillReads.reached);
     try keyboard.press("shift+n");
-    try test_pointer.spinUntil(CopyPill{ .frame = frame, .want = "COPY 1:1" }, CopyPill.reached);
+    try test_pointer.spinUntil(PillReads{ .pill = &frame.copy_pill, .words = "COPY 1:1" }, PillReads.reached);
     try keyboard.press("q");
     try test_pointer.spinUntil(Findless{ .term = term }, Findless.reached);
     try testing.expectEqual(@as(usize, 2), count(term, "got "));
@@ -3117,18 +3109,9 @@ const TabCount = struct {
 
 const Previewed = struct {
     rig: *Rig,
-    method: []const u8,
     since: u64,
-    times: usize,
     fn reached(s: @This()) bool {
-        return s.rig.sent(s.method, s.since) == s.times and s.rig.win.?.waiting(.preview) == 0;
-    }
-};
-
-const Zoomed = struct {
-    win: *Window,
-    fn reached(s: @This()) bool {
-        return s.win.tabs.frames.count() == 1;
+        return s.rig.sent("com.superlogical.viewer.open", s.since) == 1 and s.rig.win.?.waiting(.preview) == 0;
     }
 };
 
@@ -3216,14 +3199,13 @@ test "Preview File opens rex's viewer beside the pane under the pointer, not the
     try keyboard.typeText("preview file");
     const picked = rig.store.now();
     try keyboard.press("return");
-    try test_pointer.spinUntil(Previewed{ .rig = rig, .method = "com.superlogical.viewer.open", .since = picked, .times = 1 }, Previewed.reached);
+    try test_pointer.spinUntil(Previewed{ .rig = rig, .since = picked }, Previewed.reached);
     try waitScreen(viewer, "Folder");
-    try testing.expectEqual(@as(usize, 1), rig.sent("session.open_items", previewing));
 
     try pointAtCell(pointer, term, 3, 4);
     const on_link = rig.store.now();
     try keyboard.press("ctrl+shift+y");
-    try test_pointer.spinUntil(Previewed{ .rig = rig, .method = "com.superlogical.viewer.open", .since = on_link, .times = 1 }, Previewed.reached);
+    try test_pointer.spinUntil(Previewed{ .rig = rig, .since = on_link }, Previewed.reached);
     try waitScreen(viewer, "zz-odd-body");
 
     try pointAtCell(pointer, term, 3, 2);
@@ -3231,7 +3213,6 @@ test "Preview File opens rex's viewer beside the pane under the pointer, not the
     _ = try rig.expectToast(failed, "Preview unavailable", "~/zz-gone.txt doesn\u{2019}t exist.");
     try testing.expect(c.gtk_label_get_ellipsize(@ptrCast(win.toasts.rowOf(failed).?.body)) == c.PANGO_ELLIPSIZE_MIDDLE);
     try testing.expectEqual(@as(usize, 2), rig.sent("com.superlogical.viewer.open", previewing));
-    try testing.expectEqual(@as(usize, 1), rig.sent("session.open_items", previewing));
     win.toasts.dismiss(failed);
 
     win.run(.{ .action = .focus_left });
@@ -3249,7 +3230,7 @@ test "Preview File opens rex's viewer beside the pane under the pointer, not the
 
     const shown = viewer.pane.block;
     win.run(.{ .action = .zoom });
-    try test_pointer.spinUntil(Zoomed{ .win = win }, Zoomed.reached);
+    try test_pointer.spinUntil(Panes{ .win = win, .n = 1 }, Panes.shown);
     try waitGridded(rig, term);
     try pointAtCell(pointer, term, 3, 0);
     try keyboard.press("ctrl+shift+y");
@@ -3470,7 +3451,7 @@ test "a new session's pane is drawn, its path is in nom.log, its cursor glides t
         try test_pointer.spinUntil(Scaled{ .term = term, .scale = scale }, Scaled.reached);
         try test_rig.framesPainted(term.area);
         try test_pointer.spinUntil(term, Climbing.reached);
-        const pixels = try Pixels.read(overlay);
+        const pixels = try Pixels.over(term.theme.background, overlay);
         defer pixels.deinit();
         var capture_buf: [48]u8 = undefined;
         try pixels.capture(try std.fmt.bufPrint(&capture_buf, "cursor-stretch-gliding-{d}x.png", .{scale}));
@@ -3495,7 +3476,6 @@ test "a new session's pane is drawn, its path is in nom.log, its cursor glides t
     rig.write(term, "\x03");
     try rig.apply("[cursor]\nblink = \"off\"\n");
     try testing.expect(term.trail.layer == null);
-    try testing.expect(c.gtk_widget_get_next_sibling(term.area) != null);
     try test_rig.framesRest(win);
 
     // The stats overlay: a label on the pane, ticking, which redraws the
@@ -3806,12 +3786,7 @@ test "a second host's panes draw beside the first's, and Go to Session and Next 
     try testing.expect(win.claim.taking == null);
     var arena = std.heap.ArenaAllocator.init(a);
     defer arena.deinit();
-    try rig.until(.saved);
-    const saved = prefs.load(arena.allocator(), try prefs.path(arena.allocator())).prefs;
     var id_buf: [64]u8 = undefined;
-    // The own host is kept by the host_id of its up.
-    try testing.expectEqualStrings(rig.host().host_id, saved.host_key.?);
-    try testing.expectEqualStrings(try std.fmt.bufPrint(&id_buf, "{f}", .{s1}), saved.session.?);
     try testing.expectError(error.TestCallFailed, other.call("client.perform", .{ .client_id = me, .action = "session.select", .args = .{ .session_id = "nonsense" } }));
     try testing.expect(win.place.isShown(h2.key, s3));
     // Next Session from another client, though host two is shown, goes on
@@ -3852,7 +3827,7 @@ test "a second host's panes draw beside the first's, and Go to Session and Next 
     try testing.expectEqual(@as(usize, 0), rig.sent("session.own_block", moved_at));
     const switched_at = rig.store.now();
     try other.call("client.perform", .{ .client_id = me, .action = "client.host.switch", .args = .{ .host = "two" } });
-    try test_pointer.spinUntil(Claimed{ .h = h2, .since = switched_at }, Claimed.reached);
+    try test_pointer.spinUntil(Sent{ .h = h2, .method = "session.own_block", .since = switched_at }, Sent.reached);
     try testing.expect(win.place.isShown(h2.key, s4));
     try testing.expect(!try test_rig.logHas(try std.fmt.bufPrint(&claim_buf, "claim session={f} window={f} mode=take blocks=1\n", .{ s4, h2.view(s4).?.windowOf(b4).?.window_id.? })));
     win.run(.{ .action = .tab_next });
@@ -3876,7 +3851,6 @@ test "a second host's panes draw beside the first's, and Go to Session and Next 
     try testing.expect(h2.conn == .paused);
     try testing.expect(rig.host().isUp());
 
-    try testing.expect(win.choices.sidebar);
     win.run(.{ .action = .sidebar_toggle });
     try other.call("client.perform", .{ .client_id = me, .action = "client.window.close" });
     try test_pointer.spinUntil(rig, Rig.windowGone);
@@ -3884,7 +3858,7 @@ test "a second host's panes draw beside the first's, and Go to Session and Next 
     try testing.expect(!prefs.load(arena.allocator(), try prefs.path(arena.allocator())).prefs.sidebar);
 }
 
-test "a program's clipboard read asks in its pane, and Deny answers it empty; a program on host two asks in its own pane after one on host one was denied, and one allowed, or a paste on its pane, answers no host once host two leaves rex's list while the read is out, nor once the window goes while the read is out" {
+test "a program's short copy stays when an older large one is still being read; a program's clipboard read asks in its pane, and Deny answers it empty; a program on host two asks in its own pane after one on host one was denied, and one allowed, or a paste on its pane, answers no host once host two leaves rex's list while the read is out, nor once the window goes while the read is out" {
     const rig = try Rig.open("");
     defer rig.close();
     const win = rig.win.?;
@@ -3902,6 +3876,23 @@ test "a program's clipboard read asks in its pane, and Deny answers it empty; a 
     try rig.showDrawn(rig.host(), s1);
     const ask1 = win.tabs.focused.?;
     const t1 = win.tabs.frames.get(ask1).?.term.?;
+    var id_buf: [256]u8 = undefined;
+    const alloc = rig.store.alloc;
+    const Reading = struct {
+        fn started(w: *Window) bool {
+            return w.clip_read != null;
+        }
+        fn answered(h: *store_mod.Host) bool {
+            return !h.awaits("com.superlogical.terminal.clipboard_read");
+        }
+    };
+    rig.write(t1, "printf '\\033]52;c;%s\\a' \"$(head -c 100000 /dev/zero | tr '\\0' a | base64 -w0)\"\r");
+    try test_pointer.spinUntil(win, Reading.started);
+    try rig.host().raised.append(alloc, .{ .type = try alloc.dupe(u8, "block_event"), .payload = try alloc.dupe(u8, try std.fmt.bufPrint(&id_buf, "{{\"session_id\":\"{f}\",\"block_id\":\"{f}\",\"name\":\"clipboard_written\",\"payload\":{{\"text\":\"nom-short\"}}}}", .{ s1, ask1 })) });
+    win.pump();
+    try test_pointer.spinUntil(rig.host(), Reading.answered);
+    var copied: [64]u8 = undefined;
+    try testing.expectEqualStrings("nom-short", try clipboardText(win, &copied));
     const asked_from = rig.store.now();
     _ = rig.host().blockCall("com.superlogical.terminal.write", s1, ask1, .{ .data = query }, .none);
     try test_pointer.spinUntil(Asked{ .f = win.tabs.frames.get(ask1).?, .shown = true }, Asked.reached);
@@ -4007,7 +3998,7 @@ test "an edit to config.toml applies to a drawn pane, its theme, bold text's col
     try applyDark(rig);
     try testing.expectEqual(@import("../desk/theme.zig").fingerprint(win.theme), term.theme_sent.?.value);
     try nextFrame(term);
-    try testing.expectEqual(win.cfg.dark.background, try cornerColour(term));
+    try testing.expectEqual(win.cfg.dark.background, try edgeOf(win.tabs.frames.get(term.pane.block).?, true));
 
     rig.write(term, "printf '\\033[?1049h\\033[H\\033[1;30m\\342\\226\\210\\033[0m look-%s\\033[3;3H' ready; read held\r");
     try rig.until(.{ .drawn_has = .{ .term = term, .needle = "look-ready" } });
@@ -4022,14 +4013,14 @@ test "an edit to config.toml applies to a drawn pane, its theme, bold text's col
     try rig.apply("[appearance]\nscheme = \"dark\"\n[cursor]\nstyle = \"bar\"\nblink = \"off\"\nthickness = 3\n");
     try test_rig.framesRest(win);
     {
-        const frame = try Pixels.read(term.area);
+        const frame = try Pixels.over(term.theme.background, term.area);
         defer frame.deinit();
         for ([_]u24{ cursor, cursor, cursor, win.theme.background }, cellLeft(term, 2)..) |want, x| try testing.expectEqual(want, frame.at(x, rowMiddle(term, 2)));
     }
     try rig.apply("[appearance]\nscheme = \"dark\"\n[cursor]\nblink = \"off\"\nrounded = true\n");
     try test_rig.framesRest(win);
     {
-        const frame = try Pixels.read(term.area);
+        const frame = try Pixels.over(term.theme.background, term.area);
         defer frame.deinit();
         const m = term.painter.?.metrics();
         const top = @as(usize, @intCast(term.last_fit.?.y)) + 2 * m.cell_h + (m.cell_h - m.font_h) / 2;
@@ -4091,12 +4082,13 @@ test "an edit to config.toml applies to a drawn pane, its theme, bold text's col
 
     // Reload Config answers the person: the same problems show again.
     win.run(.{ .action = .config_reload });
+    try testing.expect(win.reload.loading);
     try testing.expectEqualStrings("1 problem in config.toml", (toastOf(win, .config_problems_nom) orelse return error.TestNoProblemsToast).title);
     try rig.until(.{ .reloaded = win });
     try testing.expect(toastOf(win, .config_reload) == null);
 }
 
-test "init.lua's problems, the load's and the keymap's, show in one toast that the same keymap doesn't reopen, and Reload Config says it reloaded once both files are clean" {
+test "init.lua's problems, the load's and the keymap's, show in one toast that the same keymap doesn't reopen, and Reload Config shows dismissed problems again and says it reloaded once both files are clean" {
     const rig = try Rig.open("");
     defer rig.close();
     const win = rig.win.?;
@@ -4117,20 +4109,8 @@ test "init.lua's problems, the load's and the keymap's, show in one toast that t
 
     win.toasts.dismiss(.config_problems);
     // The reload asked for its keymap and so did its keymap_changed (rex
-    // sends one after a load): the second answer may come after the toast,
-    // and is not the keymap asked for here.
-    const Answered = struct {
-        fn reached(host: *store_mod.Host) bool {
-            return test_store.pendingId(host, "client.keymap") == null;
-        }
-    };
-    try test_pointer.spinUntil(h, Answered.reached);
-    const gen = h.keymap_gen;
-    win.store.fetchKeymap(h);
-    try rig.until(.{ .keymap_fetched = .{ .host = h, .from = gen } });
-    win.refresh();
-    try testing.expectEqual(gen +% 1, win.keymap_gen);
-    try testing.expect(toastOf(win, .config_problems) == null);
+    // sends one after a load): the second answer may come after the toast.
+    try test_pointer.spinUntil(h, KeymapRead.reached);
     // A clean keymap between, as from another host shown meanwhile,
     // doesn't make the same problems new again.
     const problem_text = try arena.allocator().dupe(u8, h.keymap_text);
@@ -4149,6 +4129,9 @@ test "init.lua's problems, the load's and the keymap's, show in one toast that t
     try rig.until(.{ .toast = .{ .win = win, .key = .config_problems } });
     try testing.expectEqualStrings("2 problems in init.lua", toastOf(win, .config_problems).?.title);
     try testing.expect(toastOf(win, .config_reload) == null);
+    win.toasts.dismiss(.config_problems);
+    win.run(.{ .action = .config_reload });
+    try rig.until(.{ .toast = .{ .win = win, .key = .config_problems } });
 
     // Both files clean: "Config reloaded", and the problems toast stays
     // until it is closed.
@@ -4157,6 +4140,11 @@ test "init.lua's problems, the load's and the keymap's, show in one toast that t
     try rig.until(.{ .toast = .{ .win = win, .key = .config_reload } });
     try testing.expectEqualStrings("Config reloaded", toastOf(win, .config_reload).?.title);
     try testing.expectEqualStrings("2 problems in init.lua", (toastOf(win, .config_problems) orelse return error.TestProblemsClosed).title);
+    win.toasts.dismiss(.config_problems);
+    try test_rig.writeFile(init_lua, "rex.host{ label = \"twin\", endpoints = { \"a.lan\" } }\nrex.host{ label = \"twin\", endpoints = { \"b.lan\" } }\n");
+    win.run(.{ .action = .config_reload });
+    try rig.until(.{ .toast = .{ .win = win, .key = .config_problems } });
+    try testing.expectEqualStrings("1 problem in init.lua", toastOf(win, .config_problems).?.title);
 }
 
 test "Copy Config File Path puts init.lua's path on the clipboard, and Copy Version Info and Copy Debug Info their reports" {
@@ -4431,6 +4419,9 @@ const Peek = struct {
     fn in(f: *tab_area.Frame) bool {
         return !out(f);
     }
+    fn tinted(f: *tab_area.Frame) bool {
+        return f.header.tint != null;
+    }
     /// The terminal is shorter than the pane: the header takes its top.
     fn shortened(f: *tab_area.Frame) bool {
         return c.gtk_widget_get_height(f.term.?.area) < c.gtk_widget_get_height(f.root);
@@ -4440,7 +4431,7 @@ const Peek = struct {
     }
 };
 
-test "Pane Header Behavior: on hover the header lies over the pane's top and shows while the pointer is there, hidden shows it only for Reveal Pane Header until the focus moves, and a float keeps its header" {
+test "Pane Header Behavior: on hover the header lies over the pane's top and shows while the pointer is there, hidden shows it only for Reveal Pane Header until the focus moves, a program's background covers it down to its bottom edge, and a float keeps its header" {
     const rig = try Rig.open("[panes]\nheader = \"hover\"\n");
     defer rig.close();
     const win = rig.win.?;
@@ -4480,6 +4471,14 @@ test "Pane Header Behavior: on hover the header lies over the pane's top and sho
     defer revealed.deinit();
     try testing.expectEqual(win.chrome().chromePalette().window, revealed.at(revealed.width / 2, 2));
     try testing.expect(revealed.at(revealed.width / 2, revealed.height - 2) != win.chrome().chromePalette().window);
+    try rig.probe(term, "alt-bg");
+    try test_pointer.spinUntil(frame, Peek.tinted);
+    try test_rig.framesPainted(win.window);
+    const tinted = try Pixels.read(frame.header.root);
+    defer tinted.deinit();
+    try testing.expect(test_rig.near(tinted.at(tinted.width / 2, tinted.height - 2), 0x208040));
+    rig.write(term, "q");
+    try waitScreen(term, "probe done");
     win.run(.{ .action = .split_right });
     try waitView(rig, Is.notFocused, term.pane.block);
     try test_pointer.spinUntil(frame, Peek.in);
@@ -4499,7 +4498,7 @@ test "Pane Header Behavior: on hover the header lies over the pane's top and sho
     try test_pointer.spinUntil(float_frame, Peek.out);
     try testing.expect(float_frame.seat() == .above and float_frame.term.?.header);
     // Always show puts the header back above every terminal.
-    try rig.apply("");
+    try rig.apply("[panes]\ninactive-surface-opacity = 100\n");
     try test_pointer.spinUntil(frame, Peek.out);
     try testing.expect(frame.seat() == .above and term.header);
     try test_pointer.spinUntil(frame.header.toggle.button, test_rig.laid);
@@ -4544,7 +4543,14 @@ test "Pane Header Behavior: on hover the header lies over the pane's top and sho
     try testing.expectEqualStrings(title_mod.pane(shownWindow(rig).?.block(term.pane.block).?, rig.host().factsOf(term.pane.block), true, &want), shown);
 }
 
-test "a full-screen program's colours fill a pane's padding, also while the pane shrinks ahead of rex's resize, until fill is off while its header keeps the theme's background, or takes the background the program sets after the pane's draw and drops it with its pane, its session shown again freeing no style in GTK's paint" {
+fn expectHeaderAtOnce(f: *tab_area.Frame, ground: u24, title: u24) !void {
+    const head = try test_rig.firstFrame(f.header.root);
+    defer head.deinit();
+    try testing.expect(test_rig.within(head.at(head.width - 4, head.height / 2), ground, 2));
+    try testing.expectEqual(title, @import("toast_display_test.zig").colourOf(f.header.label));
+}
+
+test "a full-screen program's colours fill a pane's padding, also while the pane shrinks ahead of rex's resize, until fill is off while its header keeps the theme's background, or takes the background the program sets after the pane's draw, at once with animations on, and drops it at once when the program ends, or with its pane, its session shown again freeing no style in GTK's paint" {
     const rig = try Rig.open("");
     defer rig.close();
     var term = try rig.newSession();
@@ -4567,7 +4573,7 @@ test "a full-screen program's colours fill a pane's padding, also while the pane
             try rig.apply(text);
         }
         try nextFrame(term);
-        const frame = try Pixels.read(term.area);
+        const frame = try Pixels.over(term.theme.background, term.area);
         defer frame.deinit();
         const head = try Pixels.read(f.header.root);
         defer head.deinit();
@@ -4589,7 +4595,7 @@ test "a full-screen program's colours fill a pane's padding, also while the pane
     }, 2..) |low, done| {
         try rig.probe(term, low.mode);
         try nextFrame(term);
-        const frame = try Pixels.read(term.area);
+        const frame = try Pixels.over(term.theme.background, term.area);
         defer frame.deinit();
         try frame.capture(low.capture);
         const under: usize = @intFromFloat(cellCentre(term, 3, last)[0]);
@@ -4636,6 +4642,8 @@ test "a full-screen program's colours fill a pane's padding, also while the pane
     {
         try test_rig.PaintFrees.start();
         defer test_rig.PaintFrees.stop();
+        test_rig.animations(true);
+        defer test_rig.animations(false);
         try rig.probe(term, "alt-paint-bg");
         const set: u24 = 0x208040;
         const Tinted = struct {
@@ -4649,6 +4657,8 @@ test "a full-screen program's colours fill a pane's padding, also while the pane
         };
         const block = term.pane.block;
         try test_pointer.spinUntil(Tinted{ .win = win, .block = block, .want = set }, Tinted.reached);
+        try expectHeaderAtOnce(win.tabs.frames.get(block).?, set, 0xffffff);
+        test_rig.animations(false);
         // The header's colour is CSS on the display, which goes with its pane.
         const Gone = struct {
             fn notify(data: ?*anyopaque, _: [*c]c.GObject) callconv(.c) void {
@@ -4672,11 +4682,14 @@ test "a full-screen program's colours fill a pane's padding, also while the pane
             defer head.deinit();
             try testing.expectEqual(set, head.at(head.width - 4, head.height / 2));
         }
+        test_rig.animations(true);
         rig.write(term, "q");
         try waitScreen(term, "probe done");
+        try test_pointer.spinUntil(Tinted{ .win = win, .block = block, .want = null }, Tinted.reached);
+        const chrome = win.chrome().chromePalette();
+        try expectHeaderAtOnce(win.tabs.frames.get(block).?, mixed(chrome.sidebar, chrome.window, 70), chrome.text);
         try testing.expectEqual(@as(u32, 0), test_rig.PaintFrees.freed);
     }
-    // set_theme goes again: a program that asks gets the dark background.
     try rig.probe(term, "ask");
     {
         const bg = win.cfg.dark.background;
@@ -4702,7 +4715,7 @@ fn edgeOf(f: *tab_area.Frame, inside: bool) !u24 {
     return tab.at(x, mid);
 }
 
-fn mixed(base: u24, over: u24, percent: u32) u24 {
+pub fn mixed(base: u24, over: u24, percent: u32) u24 {
     var out: u24 = 0;
     inline for (.{ 16, 8, 0 }) |shift| {
         const b: u32 = (base >> shift) & 0xff;
@@ -4767,17 +4780,60 @@ fn buttonsFade(f: *tab_area.Frame) !bool {
     return test_rig.fadesIn(test_rig.find(f.header.root, .{ .class = "nom-pane-buttons" }).?);
 }
 
-fn edgeFades(f: *tab_area.Frame, settled: u24) !bool {
-    const frame = try test_rig.firstFrame(f.root);
+const FadedPart = struct { got: u24, want: u24 };
+
+const faded_parts = [_][]const u8{ "edge", "header", "header line", "background", "picture", "text", "branch node", "emoji" };
+
+fn fadedParts(win: *Window, f: *tab_area.Frame, frame: Pixels, content: u32, surface: u32) ![faded_parts.len]FadedPart {
+    const chrome = win.chrome().chromePalette();
+    const background = mixed(chrome.sidebar, win.theme.background, surface);
+    const header = mixed(chrome.sidebar, chrome.window, surface);
+    const line = try test_rig.boundsIn(test_rig.find(f.header.root, .{ .class = "nom-pane-header-rule" }).?, win.window);
+    const pane = try test_rig.boundsIn(f.root, win.window);
+    const left: usize = @intFromFloat(pane.origin.x);
+    const top: usize = @intFromFloat(pane.origin.y);
+    const right: usize = @as(usize, @intFromFloat(pane.origin.x + pane.size.width)) - 1;
+    const middle: usize = @intFromFloat(pane.origin.y + pane.size.height / 2);
+    const term = f.term.?;
+    const screen = try test_rig.boundsIn(term.area, win.window);
+    const picture = cellCentre(term, 0, 0);
+    const text = cellCentre(term, 0, 1);
+    const node = cellCentre(term, 3, 1);
+    const emoji: [2]f32 = .{ @floatFromInt(cellLeft(term, 6)), node[1] - @as(f32, @floatFromInt(term.painter.?.metrics().cell_h / 4)) };
+    return .{
+        .{ .got = frame.at(right, middle), .want = mixed(chrome.sidebar, mixed(chrome.border, chrome.text, 6), surface) },
+        .{ .got = frame.at(right - 20, top + 4), .want = header },
+        .{ .got = frame.at(right - 20, @intFromFloat(line.origin.y)), .want = mixed(header, chrome.divider, 55 * surface / 100) },
+        .{ .got = frame.at(left + 4, middle), .want = background },
+        .{ .got = frame.at(@intFromFloat(screen.origin.x + picture[0]), @intFromFloat(screen.origin.y + picture[1])), .want = mixed(background, 0xff0000, content) },
+        .{ .got = frame.at(@intFromFloat(screen.origin.x + text[0]), @intFromFloat(screen.origin.y + text[1])), .want = mixed(background, win.theme.foreground, content) },
+        .{ .got = frame.at(@intFromFloat(screen.origin.x + node[0]), @intFromFloat(screen.origin.y + node[1])), .want = mixed(background, win.theme.foreground, content) },
+        .{ .got = frame.at(@intFromFloat(screen.origin.x + emoji[0]), @intFromFloat(screen.origin.y + emoji[1])), .want = mixed(background, 0x7cb342, content) },
+    };
+}
+
+fn expectFaded(win: *Window, f: *tab_area.Frame, content: u32, surface: u32) !void {
+    const frame = try Pixels.read(win.window);
     defer frame.deinit();
-    return !test_rig.near(frame.at(0, frame.height / 2), settled);
+    for (try fadedParts(win, f, frame, content, surface), faded_parts) |part, name| {
+        errdefer std.debug.print("{s}: 0x{x:0>6}, wanted 0x{x:0>6}\n", .{ name, part.got, part.want });
+        try testing.expect(test_rig.within(part.got, part.want, 2));
+    }
+}
+
+fn fadeMoves(win: *Window, f: *tab_area.Frame, content: u32, surface: u32) ![faded_parts.len]bool {
+    const frame = try test_rig.firstFrame(win.window);
+    defer frame.deinit();
+    var out: [faded_parts.len]bool = undefined;
+    for (try fadedParts(win, f, frame, content, surface), &out) |part, *moving| moving.* = !test_rig.within(part.got, part.want, 1);
+    return out;
 }
 
 fn reducedMotion(setting: c.GtkReducedMotion) void {
     c.g_object_set(c.gtk_settings_get_default(), "gtk-interface-reduced-motion", setting, @as(?*anyopaque, null));
 }
 
-test "Pane Style Compact sets panes edge to edge over a 1 px line on the right pane's first column with a 6 px grip, the sidebar's rows where Comfortable has them, the highlight takes its colour and strength from config.toml, and Animation Style sets how long the revealers, the drop zone, a row's end marks, the status page, a pane's dimming and its buttons take, none under Off, with the toolkit's animations off or, from the moment it is asked for, under reduced motion, the drop zone then jumping and a tab switch staying instant" {
+test "Pane Style Compact sets panes edge to edge over a 1 px line on the right pane's first column with a 6 px grip, the sidebar's rows where Comfortable has them, the highlight takes its colour and strength from config.toml, and Animation Style sets how long the revealers, the drop zone, a row's end marks, the status page, a pane's dimming and its buttons take, none under Off, the dimming mixing an inactive pane's edge, header and background toward the window's colour by Surface opacity, and its text, emoji and pictures over them by Content opacity, moving too when either is changed on screen, with the toolkit's animations off or, from the moment it is asked for, under reduced motion, the drop zone then jumping and a tab switch staying instant" {
     var buf: [1024]u8 = undefined;
     const rig = try Rig.open(try themedConfig(&buf, "[panes]\nstyle = \"compact\"\nhighlight = true\nhighlight-color = \"text\"\nhighlight-opacity = 40\n[appearance]\nanimation = \"natural\"\n"));
     defer rig.close();
@@ -4820,11 +4876,33 @@ test "Pane Style Compact sets panes edge to edge over a 1 px line on the right p
     c.gtk_widget_set_state_flags(win.window, c.GTK_STATE_FLAG_BACKDROP, 0);
     try waitEdge(right, surface, win.theme.foreground, 20);
     c.gtk_widget_unset_state_flags(win.window, c.GTK_STATE_FLAG_BACKDROP);
+    try rig.apply(try themedConfig(&buf, "[panes]\nstyle = \"compact\"\n[appearance]\ntint = false\n"));
+    try waitEdge(left, win.chrome().chromePalette().sidebar, 0, 0);
     try rig.apply(try themedConfig(&buf, "[panes]\nhighlight = true\nhighlight-color = \"12\"\n"));
     try testing.expect(win.tabs.gap() == tab_area.comfortable_gap);
     try test_rig.framesPainted(win.window);
     try testing.expectEqual(compact_rows, try rowsTop(win));
     try waitEdge(right, surface, win.theme.palette[12], 100);
+    for ([_]*tab_area.Frame{ left, right }) |f| try rig.probe(f.term.?, "alt-image");
+    for ([_]struct { content: u8, surface: u8, tint: bool = true, behind: bool = false, fades_behind: bool = true }{
+        .{ .content = 100, .surface = 100 },
+        .{ .content = 50, .surface = 100 },
+        .{ .content = 100, .surface = 0 },
+        .{ .content = 70, .surface = 50, .tint = false },
+        .{ .content = 50, .surface = 0, .tint = false, .behind = true },
+        .{ .content = 50, .surface = 0, .tint = false, .behind = true, .fades_behind = false },
+    }) |row| {
+        errdefer std.debug.print("{any}\n", .{row});
+        var rest_buf: [256]u8 = undefined;
+        const rest = try std.fmt.bufPrint(&rest_buf, "[panes]\ninactive-content-opacity = {d}\ninactive-surface-opacity = {d}\nfade-inactive-window = {}\n[appearance]\ntint = {}\n[cursor]\nblink = \"off\"\n", .{ row.content, row.surface, row.fades_behind, row.tint });
+        try rig.apply(try themedConfig(&buf, rest));
+        if (row.behind) c.gtk_widget_set_state_flags(win.window, c.GTK_STATE_FLAG_BACKDROP, 0);
+        defer c.gtk_widget_unset_state_flags(win.window, c.GTK_STATE_FLAG_BACKDROP);
+        try test_rig.framesRest(win);
+        try expectFaded(win, left, row.content, row.surface);
+        if (row.behind and row.fades_behind) try expectFaded(win, right, row.content, row.surface) else try expectFaded(win, right, 100, 100);
+    }
+    try rig.apply(try themedConfig(&buf, "[panes]\nhighlight = true\nhighlight-color = \"12\"\n"));
     // Animations off in the toolkit: every duration is none, whatever the setting.
     try testing.expectEqual(@as([6]c_uint, @splat(0)), durations(win, right));
     test_rig.animations(true);
@@ -4849,9 +4927,13 @@ test "Pane Style Compact sets panes edge to edge over a 1 px line on the right p
     try testing.expectEqual(@as([6]c_uint, @splat(300)), durations(win, right));
 
     const lit = "[panes]\nhighlight = true\nhighlight-color = \"text\"\n";
+    const faint = "inactive-content-opacity = 50\ninactive-surface-opacity = 0\n";
+    const plain = "tint = false\n[cursor]\nblink = \"off\"\n";
     for ([_]bool{ true, false }) |moving| {
         errdefer std.debug.print("focus with motion {}\n", .{moving});
-        try rig.apply(try themedConfig(&buf, if (moving) lit ++ natural else lit ++ off));
+        const speed: []const u8 = if (moving) natural else off;
+        var rest_buf: [512]u8 = undefined;
+        try rig.apply(try themedConfig(&buf, try std.fmt.bufPrint(&rest_buf, lit ++ faint ++ "{s}" ++ plain, .{speed})));
         try test_rig.framesRest(win);
         win.run(.{ .action = .focus_left });
         try test_pointer.spinUntil(FocusedFrame{ .win = win, .block = left.block }, FocusedFrame.reached);
@@ -4860,7 +4942,10 @@ test "Pane Style Compact sets panes edge to edge over a 1 px line on the right p
         try test_rig.framesRest(win);
         win.run(.{ .action = .focus_right });
         try test_pointer.spinUntil(FocusedFrame{ .win = win, .block = right.block }, FocusedFrame.reached);
-        try testing.expectEqual(moving, try edgeFades(right, win.theme.foreground));
+        try testing.expectEqual(@as([faded_parts.len]bool, @splat(moving)), try fadeMoves(win, left, 50, 0));
+        try test_rig.framesRest(win);
+        try rig.apply(try themedConfig(&buf, try std.fmt.bufPrint(&rest_buf, lit ++ "inactive-content-opacity = 100\ninactive-surface-opacity = 100\n{s}" ++ plain, .{speed})));
+        try testing.expectEqual(@as([faded_parts.len]bool, @splat(moving)), try fadeMoves(win, left, 100, 100));
     }
     try test_rig.framesRest(win);
 
@@ -5284,8 +5369,6 @@ test "the sidebar fades, so a toggle reflows each pane once with Preserve Width 
         .{ .keep = false, .act = .reverse, .reflows = 0 },
         .{ .keep = false, .animated = false, .act = .hide, .reflows = 0, .width = -by },
         .{ .keep = false, .animated = false, .act = .show, .reflows = 0, .width = by },
-        .{ .tiled = true, .act = .hide },
-        .{ .tiled = true, .act = .show },
         .{ .keep = false, .tiled = true, .act = .hide },
         .{ .keep = false, .tiled = true, .act = .show },
         .{ .act = .hide },

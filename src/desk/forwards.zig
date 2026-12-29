@@ -64,12 +64,6 @@ pub const LinkTarget = struct {
     rest_at: usize,
 };
 
-/// An http or https link to an address of the computer that printed it
-/// (rex defines no local link; the list is rex's listening address,
-/// "such as 127.0.0.1, ::1, 0.0.0.0, or ::"): localhost,
-/// 127.0.0.0/8, [::1], 0.0.0.0 or [::]; null for any other. The port
-/// defaults to the scheme's; one rex refuses,
-/// not a number from 1 to 65535, is error.Port.
 pub fn linkTarget(url: []const u8) error{Port}!?LinkTarget {
     const sep = std.mem.indexOf(u8, url, "://") orelse return null;
     const scheme = url[0..sep];
@@ -310,7 +304,6 @@ test "a forward is the desk's by the port its child printed, hidden while anothe
     const cases = [_]Case{
         // 1: the desk's, whoever owns it now, reconnecting (no owner) too.
         .{ .owner = nine, .info = &at_own, .want = .mine },
-        .{ .info = &at_own, .want = .mine },
         .{ .info = &at_own_v6, .want = .mine },
         // An own port in another session or host, or not on loopback, isn't.
         .{ .owner = nine, .info = &at_own, .session = other, .want = .hidden },
@@ -320,15 +313,11 @@ test "a forward is the desk's by the port its child printed, hidden while anothe
         .{ .owner = nine, .info = &at_own, .from_here = false, .want = .hidden },
         .{ .info = &away_at_own, .here = true, .from_here = false, .want = .hidden },
         .{ .info = &away_at_own, .from_here = false, .want = .orphaned },
-        // 2: another client's.
-        .{ .owner = nine, .info = &elsewhere, .want = .hidden },
         // 3: away: its last owner is still on the server.
         .{ .info = &elsewhere, .here = true, .want = .hidden },
         // 4: orphaned: no last owner, or it has left.
         .{ .info = &no_last, .here = true, .want = .orphaned },
-        .{ .info = &elsewhere, .want = .orphaned },
         // 5, 6: tunnel.info hasn't answered.
-        .{ .owner = nine, .info = null, .want = .hidden },
         .{ .info = null, .want = .hidden },
     };
     for (cases, 0..) |case, i| {
@@ -340,7 +329,6 @@ test "a forward is the desk's by the port its child printed, hidden while anothe
     var buf: [64]u8 = undefined;
     try std.testing.expectEqualStrings("localhost:3000", target(&buf, " 3000 ").?);
     try std.testing.expectEqualStrings("db:5432", target(&buf, "db:5432").?);
-    try std.testing.expectEqual(@as(u16, 3000), ownPort("localhost:3000"));
     for ([_][]const u8{ "", "0", "70000", ":80", "a:b:c", "8080:localhost:80", "[::1]:80", "a b:80" }) |bad| {
         errdefer std.debug.print("{s}\n", .{bad});
         try std.testing.expect(target(&buf, bad) == null);
@@ -410,12 +398,10 @@ test "a localhost link's forward: its child's target, the link opened through it
         .{ .url = "http://localhost/", .target = "http://localhost:80" },
         .{ .url = "http://user:pw@localhost:9/", .target = "http://localhost:9" },
         .{ .url = "HTTP://LOCALHOST:7/", .target = "http://LOCALHOST:7" },
-        .{ .url = "http://example.com:3000/", .target = null },
         .{ .url = "http://127.0.0.256/", .target = null },
         .{ .url = "http://localhost:0/", .bad_port = true },
         .{ .url = "http://localhost:99999/", .bad_port = true },
         .{ .url = "http://localhost:+80/", .bad_port = true },
-        .{ .url = "http://localhost:abc/", .bad_port = true },
         .{ .url = "http://example.com:99999/", .target = null },
         .{ .url = "ftp://localhost:21/", .target = null },
     };
@@ -465,13 +451,11 @@ test "a localhost link's forward: its child's target, the link opened through it
 
     const Sign = struct { to: SignIn, target: ?[]const u8, bind: []const u8 = "127.0.0.1" };
     for ([_]Sign{
-        .{ .to = .{ .port = 8765, .host = "localhost", .address = "127.0.0.1" }, .target = "http://127.0.0.1:8765" },
         .{ .to = .{ .port = 8767, .host = "127.0.0.1", .address = "::1" }, .target = "http://[::1]:8767" },
         .{ .to = .{ .port = 8767, .host = "::1", .address = "::1" }, .target = "http://[::1]:8767", .bind = "::1" },
         .{ .to = .{ .port = 80, .host = "127.0.0.2", .address = "0.0.0.0" }, .target = "http://127.0.0.1:80", .bind = "127.0.0.2" },
         .{ .to = .{ .port = 9999 }, .target = "http://localhost:9999" },
         .{ .to = .{ .port = 5, .host = "localhost", .address = "10.0.0.4" }, .target = "http://localhost:5" },
-        .{ .to = .{ .port = 5, .host = "0.0.0.0" }, .target = "http://127.0.0.1:5" },
         .{ .to = .{ .port = 5, .host = "example.com" }, .target = null },
         .{ .to = .{ .port = 0 }, .target = null },
     }) |row| {

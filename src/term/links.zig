@@ -206,7 +206,7 @@ test "the scan finds web, mail and file URLs and paths at a word's start, and tr
 test "the link under a cell: a plain URL over every column it covers, wide cells too; an OSC 8 span's target, which wins over a plain URL it shares cells with; and the word under one, without its quotes, brackets, punctuation or anything from its first colon" {
     const a = testing.allocator;
     // Scrolled back a row: the spans' rows count from the buffer's start.
-    var view = try model.Viewport.init(a, .{ .cols = 40, .rows = 2, .buffer_len = 3, .visible_offset = 1 });
+    var view = try model.Viewport.init(a, .{ .cols = 40, .rows = 2, .visible_offset = 1 });
     defer view.deinit();
     test_term.put(&view, 0, 0, "日 https://example.org/a, docs");
     test_term.put(&view, 1, 0, "manual https://x.example/y ~/z");
@@ -239,7 +239,7 @@ test "the link under a cell: a plain URL over every column it covers, wide cells
         try testing.expectEqualStrings(want, got.?.url);
         try testing.expectEqual(row.span, got.?.span);
     }
-    var screen = try model.Viewport.init(a, .{ .cols = 40, .rows = 4, .buffer_len = 4 });
+    var screen = try model.Viewport.init(a, .{ .cols = 40, .rows = 4 });
     defer screen.deinit();
     test_term.put(&screen, 0, 0, "notes.md  src/a.zig:3  -rf");
     test_term.put(&screen, 1, 0, "Update(src/a.zig) \"in b.zig\" p=c.zig|d");

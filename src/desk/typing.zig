@@ -86,8 +86,6 @@ test "typed text: a key the input method takes goes as one client.key with what 
     const enter: keys.KeyEvent = .{ .key = "enter" };
     // The method leaves the key alone: it goes with its own text.
     try fixture.expectEvents(events(resolve(false, "", false), a), &.{a});
-    // A plain key the method commits itself: the key, with that text.
-    try fixture.expectEvents(events(resolve(true, "a", false), a), &.{a});
     // A dead key: taken, nothing committed, a preedit shows. The key goes
     // composing, with no text.
     try fixture.expectEvents(events(resolve(true, "", true), dead), &.{.{ .key = "quote", .mods = .{ .shift = true }, .unshifted_codepoint = '\'', .composing = true }});

@@ -1,21 +1,20 @@
-//! Raw OpenGL quad, glyph-atlas and program-image renderer for a toolkit-owned GL context, holding each image the drawn frame places: none or a texture.
+//! Raw OpenGL quad, glyph-atlas (coverage and colour) and program-image renderer for a toolkit-owned GL context, holding each image the drawn frame places: none or a texture.
 //! The caller makes its context current and owns the framebuffer and swap;
 //! textures are made and freed only on it.
 const std = @import("std");
 const draw = @import("../geometry.zig");
 const model = @import("../../term/model.zig");
+const Sheet = @import("../atlas.zig").Sheet;
 const c = @import("../gobject.zig").c;
 const Vertex = draw.Vertex;
 
 const vertex_body =
-    "in vec2 a_position; in vec4 a_color; in vec2 a_uv;\n" ++
-    "uniform vec2 u_viewport; out vec4 v_color; out vec2 v_uv;\n" ++
-    "void main(){ vec2 p=vec2(a_position.x/u_viewport.x*2.0-1.0, 1.0-a_position.y/u_viewport.y*2.0); gl_Position=vec4(p,0.0,1.0); v_color=a_color; v_uv=a_uv; }\n";
-/// u_mode 0 draws the atlas's coverage in the quad's colour; 1 draws the
-/// bound texture's straight RGBA, at the quad's alpha.
+    "in vec2 a_position; in vec4 a_color; in vec2 a_uv; in float a_sheet;\n" ++
+    "uniform vec2 u_viewport; out vec4 v_color; out vec2 v_uv; flat out float v_sheet;\n" ++
+    "void main(){ vec2 p=vec2(a_position.x/u_viewport.x*2.0-1.0, 1.0-a_position.y/u_viewport.y*2.0); gl_Position=vec4(p,0.0,1.0); v_color=a_color; v_uv=a_uv; v_sheet=a_sheet; }\n";
 const fragment_body =
-    "in vec4 v_color; in vec2 v_uv; uniform sampler2D u_atlas; uniform int u_mode; out vec4 frag;\n" ++
-    "void main(){ if(u_mode==1){ frag=texture(u_atlas,v_uv)*vec4(1.0,1.0,1.0,v_color.a); return; } float coverage=v_uv.x<0.0 ? 1.0 : texture(u_atlas,v_uv).r; frag=vec4(v_color.rgb,v_color.a*coverage); }\n";
+    "in vec4 v_color; in vec2 v_uv; flat in float v_sheet; uniform sampler2D u_atlas; uniform sampler2D u_colors; uniform bool u_image; out vec4 frag;\n" ++
+    "void main(){ if(u_image){ frag=texture(u_atlas,v_uv)*vec4(1.0,1.0,1.0,v_color.a); return; } if(v_sheet>0.5){ vec4 held=texture(u_colors,v_uv); frag=vec4(held.rgb/max(held.a,0.001),held.a*v_color.a); return; } float coverage=v_uv.x<0.0 ? 1.0 : texture(u_atlas,v_uv).r; frag=vec4(v_color.rgb,v_color.a*coverage); }\n";
 const vertex_shader: [:0]const u8 = "#version 130\n" ++ vertex_body;
 const fragment_shader: [:0]const u8 = "#version 130\n" ++ fragment_body;
 const vertex_shader_es: [:0]const u8 = "#version 300 es\nprecision highp float;\n" ++ vertex_body;
@@ -34,13 +33,9 @@ pub const Renderer = struct {
     program: c.GLuint = 0,
     vao: c.GLuint = 0,
     vbo: c.GLuint = 0,
-    texture: c.GLuint = 0,
+    atlases: std.enums.EnumArray(Sheet, c.GLuint) = .initFill(0),
     viewport_uniform: c.GLint = -1,
-    atlas_uniform: c.GLint = -1,
-    mode_uniform: c.GLint = -1,
-    width: u16 = 0,
-    height: u16 = 0,
-    generation: u64 = 0,
+    image_uniform: c.GLint = -1,
     framebuffer_h: u32 = 0,
     alloc: std.mem.Allocator,
     /// The program's images on this context, one entry per generation the
@@ -61,23 +56,24 @@ pub const Renderer = struct {
         errdefer self.deinit();
         c.glGenVertexArrays(1, &self.vao);
         c.glGenBuffers(1, &self.vbo);
-        c.glGenTextures(1, &self.texture);
-        if (self.vao == 0 or self.vbo == 0 or self.texture == 0) return error.GlResource;
+        c.glGenTextures(self.atlases.values.len, &self.atlases.values);
+        if (self.vao == 0 or self.vbo == 0 or self.atlases.get(.coverage) == 0 or self.atlases.get(.color) == 0) return error.GlResource;
 
         c.glBindVertexArray(self.vao);
         c.glBindBuffer(c.GL_ARRAY_BUFFER, self.vbo);
         c.glEnableVertexAttribArray(0);
         c.glEnableVertexAttribArray(1);
         c.glEnableVertexAttribArray(2);
+        c.glEnableVertexAttribArray(3);
         c.glVertexAttribPointer(0, 2, c.GL_FLOAT, c.GL_FALSE, @sizeOf(Vertex), @ptrFromInt(@offsetOf(Vertex, "position")));
         c.glVertexAttribPointer(1, 4, c.GL_FLOAT, c.GL_FALSE, @sizeOf(Vertex), @ptrFromInt(@offsetOf(Vertex, "color")));
         c.glVertexAttribPointer(2, 2, c.GL_FLOAT, c.GL_FALSE, @sizeOf(Vertex), @ptrFromInt(@offsetOf(Vertex, "uv")));
+        c.glVertexAttribPointer(3, 1, c.GL_FLOAT, c.GL_FALSE, @sizeOf(Vertex), @ptrFromInt(@offsetOf(Vertex, "sheet")));
         self.viewport_uniform = c.glGetUniformLocation(self.program, "u_viewport");
-        self.atlas_uniform = c.glGetUniformLocation(self.program, "u_atlas");
-        self.mode_uniform = c.glGetUniformLocation(self.program, "u_mode");
+        self.image_uniform = c.glGetUniformLocation(self.program, "u_image");
         c.glUseProgram(self.program);
-        c.glUniform1i(self.atlas_uniform, 0);
-        c.glUniform1i(self.mode_uniform, 0);
+        c.glUniform1i(c.glGetUniformLocation(self.program, "u_atlas"), @backingInt(Sheet.coverage));
+        c.glUniform1i(c.glGetUniformLocation(self.program, "u_colors"), @backingInt(Sheet.color));
         c.glBindVertexArray(0);
         var max: c.GLint = 0;
         c.glGetIntegerv(c.GL_MAX_TEXTURE_SIZE, &max);
@@ -89,7 +85,7 @@ pub const Renderer = struct {
         var held = self.images.valueIterator();
         while (held.next()) |image| dropTexture(image.*);
         self.images.deinit(self.alloc);
-        if (self.texture != 0) c.glDeleteTextures(1, &self.texture);
+        if (self.atlases.get(.coverage) != 0) c.glDeleteTextures(self.atlases.values.len, &self.atlases.values);
         if (self.vbo != 0) c.glDeleteBuffers(1, &self.vbo);
         if (self.vao != 0) c.glDeleteVertexArrays(1, &self.vao);
         if (self.program != 0) c.glDeleteProgram(self.program);
@@ -100,6 +96,8 @@ pub const Renderer = struct {
         self.framebuffer_h = height;
         c.glViewport(0, 0, @intCast(width), @intCast(height));
         c.glDisable(c.GL_SCISSOR_TEST);
+        c.glClearColor(0, 0, 0, 0);
+        c.glClear(c.GL_COLOR_BUFFER_BIT);
         c.glEnable(c.GL_BLEND);
         c.glBlendFuncSeparate(c.GL_SRC_ALPHA, c.GL_ONE_MINUS_SRC_ALPHA, c.GL_ONE, c.GL_ONE_MINUS_SRC_ALPHA);
         c.glDisable(c.GL_DEPTH_TEST);
@@ -108,10 +106,14 @@ pub const Renderer = struct {
         c.glDisable(c.GL_DITHER);
         c.glUseProgram(self.program);
         c.glUniform2f(self.viewport_uniform, @floatFromInt(width), @floatFromInt(height));
-        c.glActiveTexture(c.GL_TEXTURE0);
-        c.glBindTexture(c.GL_TEXTURE_2D, self.texture);
+        for (std.enums.values(Sheet)) |sheet| self.bindAtlas(sheet);
         c.glBindVertexArray(self.vao);
         c.glBindBuffer(c.GL_ARRAY_BUFFER, self.vbo);
+    }
+
+    fn bindAtlas(self: *Renderer, sheet: Sheet) void {
+        c.glActiveTexture(@as(c.GLenum, c.GL_TEXTURE0) + @backingInt(sheet));
+        c.glBindTexture(c.GL_TEXTURE_2D, self.atlases.get(sheet));
     }
 
     pub fn discard(self: *Renderer) void {
@@ -131,9 +133,7 @@ pub const Renderer = struct {
         } else c.glDisable(c.GL_SCISSOR_TEST);
     }
 
-    pub fn append(self: *Renderer, quads: []const draw.Quad) void {
-        _ = self;
-        if (quads.len == 0) return;
+    pub fn append(_: *Renderer, quads: []const draw.Quad) void {
         var vertices: [6 * 256]Vertex = undefined;
         var offset: usize = 0;
         while (offset < quads.len) {
@@ -150,10 +150,10 @@ pub const Renderer = struct {
         const texture = (self.images.get(generation) orelse return) orelse return;
         c.glActiveTexture(c.GL_TEXTURE0);
         c.glBindTexture(c.GL_TEXTURE_2D, texture.id);
-        c.glUniform1i(self.mode_uniform, 1);
+        c.glUniform1i(self.image_uniform, 1);
         self.append(&.{draw.Quad.init(src, dst, 0xffffff, texture.w, texture.h)});
-        c.glUniform1i(self.mode_uniform, 0);
-        c.glBindTexture(c.GL_TEXTURE_2D, self.texture);
+        c.glUniform1i(self.image_uniform, 0);
+        self.bindAtlas(.coverage);
     }
 
     /// Holds a generation's pixels, as the frame that first places it
@@ -178,7 +178,6 @@ pub const Renderer = struct {
         c.glTexParameteri(c.GL_TEXTURE_2D, c.GL_TEXTURE_WRAP_S, c.GL_CLAMP_TO_EDGE);
         c.glTexParameteri(c.GL_TEXTURE_2D, c.GL_TEXTURE_WRAP_T, c.GL_CLAMP_TO_EDGE);
         c.glTexImage2D(c.GL_TEXTURE_2D, 0, c.GL_RGBA8, @intCast(w), @intCast(h), 0, c.GL_RGBA, c.GL_UNSIGNED_BYTE, pixels.ptr);
-        c.glBindTexture(c.GL_TEXTURE_2D, self.texture);
         image.value_ptr.* = .{ .id = id, .w = @intCast(w), .h = @intCast(h) };
     }
 
@@ -197,24 +196,19 @@ pub const Renderer = struct {
         if (image) |t| c.glDeleteTextures(1, &t.id);
     }
 
-    pub fn uploadAtlas(self: *Renderer, pixels: []const u8, width: u16, height: u16, generation: u64) !void {
-        if (pixels.len != @as(usize, width) * height) return error.BadAtlas;
-        const replace = self.width != width or self.height != height or self.generation != generation;
+    pub fn uploadAtlas(self: *Renderer, sheet: Sheet, pixels: []const u8, width: u16, height: u16) !void {
+        const stored: c.GLint, const format: c.GLenum, const depth: usize = switch (sheet) {
+            .coverage => .{ c.GL_R8, c.GL_RED, 1 },
+            .color => .{ c.GL_RGBA8, c.GL_RGBA, 4 },
+        };
+        if (pixels.len != depth * width * height) return error.BadAtlas;
         c.glPixelStorei(c.GL_UNPACK_ALIGNMENT, 1);
-        c.glActiveTexture(c.GL_TEXTURE0);
-        c.glBindTexture(c.GL_TEXTURE_2D, self.texture);
+        self.bindAtlas(sheet);
         c.glTexParameteri(c.GL_TEXTURE_2D, c.GL_TEXTURE_MIN_FILTER, c.GL_LINEAR);
         c.glTexParameteri(c.GL_TEXTURE_2D, c.GL_TEXTURE_MAG_FILTER, c.GL_LINEAR);
         c.glTexParameteri(c.GL_TEXTURE_2D, c.GL_TEXTURE_WRAP_S, c.GL_CLAMP_TO_EDGE);
         c.glTexParameteri(c.GL_TEXTURE_2D, c.GL_TEXTURE_WRAP_T, c.GL_CLAMP_TO_EDGE);
-        if (replace) {
-            c.glTexImage2D(c.GL_TEXTURE_2D, 0, c.GL_R8, width, height, 0, c.GL_RED, c.GL_UNSIGNED_BYTE, pixels.ptr);
-            self.width = width;
-            self.height = height;
-            self.generation = generation;
-        } else {
-            c.glTexSubImage2D(c.GL_TEXTURE_2D, 0, 0, 0, width, height, c.GL_RED, c.GL_UNSIGNED_BYTE, pixels.ptr);
-        }
+        c.glTexImage2D(c.GL_TEXTURE_2D, 0, stored, width, height, 0, format, c.GL_UNSIGNED_BYTE, pixels.ptr);
     }
 };
 
@@ -233,6 +227,7 @@ fn makeProgram() !c.GLuint {
     c.glBindAttribLocation(program, 0, "a_position");
     c.glBindAttribLocation(program, 1, "a_color");
     c.glBindAttribLocation(program, 2, "a_uv");
+    c.glBindAttribLocation(program, 3, "a_sheet");
     c.glLinkProgram(program);
     var status: c.GLint = 0;
     c.glGetProgramiv(program, c.GL_LINK_STATUS, &status);
@@ -300,17 +295,11 @@ test "the shader pair follows the context's OpenGL ES version string" {
 
 test "both shader pairs bind the same attributes and uniforms" {
     for ([_]Shaders{ shadersFor("4.6"), shadersFor("OpenGL ES 3.2") }) |pair| {
-        for ([_][]const u8{ "a_position", "a_color", "a_uv", "u_viewport" }) |name| {
+        for ([_][]const u8{ "a_position", "a_color", "a_uv", "a_sheet", "u_viewport" }) |name| {
             try std.testing.expect(std.mem.indexOf(u8, pair.vertex, name) != null);
         }
-        try std.testing.expect(std.mem.indexOf(u8, pair.fragment, "u_atlas") != null);
-        try std.testing.expect(std.mem.indexOf(u8, pair.fragment, "u_mode") != null);
-        try std.testing.expect(std.mem.indexOf(u8, pair.fragment, "v_uv") != null);
+        for ([_][]const u8{ "u_atlas", "u_colors", "u_image", "v_uv", "v_sheet" }) |name| {
+            try std.testing.expect(std.mem.indexOf(u8, pair.fragment, name) != null);
+        }
     }
-}
-
-test "the vertex buffer layout matches the bound attributes" {
-    try std.testing.expectEqual(8 * @sizeOf(f32), @sizeOf(Vertex));
-    try std.testing.expectEqual(2 * @sizeOf(f32), @offsetOf(Vertex, "color"));
-    try std.testing.expectEqual(6 * @sizeOf(f32), @offsetOf(Vertex, "uv"));
 }

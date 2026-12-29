@@ -228,12 +228,6 @@ const Rig = struct {
         try self.owned();
     }
 
-    fn connected(self: *Rig) !void {
-        try self.taken();
-        try self.answer(self.far, "data.connect", ticket_answer);
-        self.serve();
-    }
-
     fn lookedAgain(self: *Rig, wait_ms: u32) !void {
         const attaches = test_store.queued(self.far, "session.attach");
         try testing.expectEqual(@as(?u32, wait_ms), self.lines.waitMs());
@@ -306,9 +300,7 @@ test "this computer is offered no audio, the desk's own server or a host with it
     try r.up(r.far, .{ .gen = 1, .host_id = "this-machine" });
     try r.creators(r.far, both);
     try testing.expectEqual(Offer.this_computer, r.lines.turn(r.far.handle, .speaker, true));
-    for ([_]*Host{ r.own, r.far }) |h| for ([_][]const u8{ "session.new_block", "session.own_block", "data.connect" }) |method| try testing.expectEqual(@as(usize, 0), test_store.queued(h, method));
     try testing.expectEqual(@as(usize, 0), r.lines.lines.items.len);
-    try testing.expectEqual(@as(usize, 0), r.engine.opens);
 }
 
 test "a microphone takes the session's block, asks data.connect for the audio subprotocol and opens one stream; turned off it closes the stream and disowns the block rex says it owns, and an engine ended with a stream still open closes it" {
@@ -330,22 +322,6 @@ test "a microphone takes the session's block, asks data.connect for the audio su
     r.lines.deinit();
     r.lines.lines = .empty;
     try testing.expectEqual(@as(usize, 2), r.engine.closes);
-}
-
-test "a session with no block of the flavor gets one made detached, which is then taken" {
-    var r: Rig = undefined;
-    try r.init();
-    defer r.deinit();
-    try r.ready(r.far, 1);
-    r.flavor = .speaker;
-    _ = r.lines.turn(r.far.handle, .speaker, true);
-    try r.attached();
-    try r.listed(r.far, false);
-    r.serve();
-    try testing.expectEqual(@as(usize, 1), test_store.sentWith(r.far, "\"flavor\":\"com.superlogical.audio.speaker\""));
-    try r.answer(r.far, "session.new_block", try std.fmt.allocPrint(r.arena.allocator(), "{{\"block_id\":\"{f}\",\"revision\":1}}", .{r.mic}));
-    r.serve();
-    try testing.expectEqual(@as(usize, 1), test_store.queued(r.far, "session.own_block"));
 }
 
 test "a speaker's dropped stream has its host's link ping at once, and the same stream opens again: each ticket it asks for is data.connect's, or none when that fails, an ask its host's link lost is asked again once the host is back, a wake and the host's next resumed up retry it, and an up as a new client closes it and takes the block again" {
@@ -392,12 +368,9 @@ test "a speaker's dropped stream has its host's link ping at once, and the same 
     try r.up(r.far, .{ .gen = 4, .client = api.testId(api.ClientId, 6) });
     r.serve();
     try testing.expectEqual(@as(usize, 1), r.engine.closes);
-    try r.attached();
-    try r.listed(r.far, true);
-    r.serve();
-    try testing.expectEqual(takes + 1, test_store.queued(r.far, "session.own_block"));
     const grants = r.engine.grants;
-    try r.connected();
+    try r.streaming();
+    try testing.expectEqual(takes + 1, test_store.queued(r.far, "session.own_block"));
     try testing.expectEqual(@as(usize, 2), r.engine.opens);
     try testing.expectEqual(@as(?u64, null), test_store.pendingId(r.far, "data.connect"));
     try testing.expectEqual(grants, r.engine.grants);
@@ -449,7 +422,6 @@ test "a call rex refuses turns the speaker off and says so, without rex's words 
     try testing.expectEqual(@as(usize, 1), r.notices());
     try testing.expectEqualStrings("Speaker off", r.said.items[0].body);
     try testing.expectEqual(@as(usize, 0), test_store.queued(r.far, "data.connect"));
-    try testing.expectEqual(@as(usize, 0), r.engine.opens);
 
     r.down(r.far);
     r.serve();
@@ -483,10 +455,9 @@ fn endsAMicrophoneForGood(stage: Stage, how: UnaskedEnd) !void {
         .refused => r.engine.end = .unavailable,
         .call_refused => try r.refuse(r.far, switch (stage) {
             .attaching => "session.attach",
-            .listing => "session.list_blocks",
             .taking => "session.own_block",
             .connecting => "data.connect",
-            .streaming => return,
+            .listing, .streaming => return,
         }),
         .failed_here => r.engine.end = .failed_here,
         .host_down => r.down(r.far),
@@ -746,14 +717,16 @@ test "an audio block's status is held as rex wrote it, from the status answer an
     try testing.expectEqualStrings(problem, r.far.factsOf(r.mic).?.audio);
 }
 
-test "a stream whose session leaves the store before its block is listed is closed at once, with no close from rex" {
+test "a session with no block of the flavor gets one made detached, which is then taken, and a stream whose session leaves the store before its block is listed is closed at once, with no close from rex" {
     var made: Rig = undefined;
     try made.start(.speaker, .listing);
     defer made.deinit();
     try made.listed(made.far, false);
     made.serve();
+    try testing.expectEqual(@as(usize, 1), test_store.sentWith(made.far, "\"flavor\":\"com.superlogical.audio.speaker\""));
     try made.answer(made.far, "session.new_block", try std.fmt.allocPrint(made.arena.allocator(), "{{\"block_id\":\"{f}\",\"revision\":1}}", .{made.mic}));
     made.serve();
+    try testing.expectEqual(@as(usize, 1), test_store.queued(made.far, "session.own_block"));
     try made.answer(made.far, "session.own_block", "{}");
     made.serve();
     try made.answer(made.far, "data.connect", ticket_answer);

@@ -7,7 +7,7 @@ const actions = @import("actions.zig");
 /// The person's acts whose failed call is shown. Every other call's failure
 /// is only logged: a focus that races a close, pointer and terminal
 /// traffic, and calls with paths of their own.
-pub const Act = enum { session_new, session_move, session_close, tab_new, tab_close, tab_move, rename, pane, host_add, host_update, server_stop, undo_close, preview };
+pub const Act = enum { session_new, session_move, session_close, tab_new, tab_close, tab_move, rename, pane, paste, host_add, host_update, server_stop, undo_close, preview };
 
 /// Rex.app's sentence for the act, a trailing space where rex's reason
 /// followed. Removing a host says Edit Host's, and
@@ -22,6 +22,7 @@ pub fn sentence(act: Act) []const u8 {
         .tab_move => "The tab could not be moved.",
         .rename => "The name could not be changed. ",
         .pane => "The pane action failed.",
+        .paste => "Paste is too large.",
         .host_add => "The remote host couldn\u{2019}t be added.",
         .host_update => "The remote host couldn\u{2019}t be updated.",
         .server_stop => "The Rex Server could not be stopped.",
@@ -55,6 +56,7 @@ test "each act's failure: Rex.app's sentence as the title, rex's message beneath
         .{ .act = .tab_move, .title = "The tab could not be moved." },
         .{ .act = .rename, .title = "The name could not be changed." },
         .{ .act = .pane, .title = "The pane action failed." },
+        .{ .act = .paste, .title = "Paste is too large." },
         .{ .act = .host_add, .title = "The remote host couldn\u{2019}t be added." },
         .{ .act = .host_update, .title = "The remote host couldn\u{2019}t be updated." },
         .{ .act = .server_stop, .title = "The Rex Server could not be stopped." },

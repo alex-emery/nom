@@ -281,7 +281,7 @@ pub const TunnelInfo = struct {
     last_owner: ?ClientId = null,
 };
 
-pub const BlockCreators = struct { creators: ?[]const struct { name: []const u8 = "", flavors: ?[]const struct { flavor: []const u8 = "" } = null } = null };
+pub const BlockCreators = struct { creators: ?[]const struct { name: []const u8 = "", title: []const u8 = "", flavors: ?[]const struct { flavor: []const u8 = "" } = null } = null };
 
 pub const SessionEntry = struct { session_id: SessionId, label: []const u8 = "" };
 pub const AttachAll = struct { sessions: ?[]const SessionEntry = null };
@@ -303,7 +303,6 @@ pub const Plugin = struct {
     creators: ?[]const []const u8 = null,
     pid: ?i64 = null,
 };
-/// server.version's answer.
 pub const ServerVersion = struct { rex_version: []const u8 = "", platform: []const u8 = "", commit: []const u8 = "", built_at: ?[]const u8 = null, dirty: bool = false, api_revision: u32 = 0, api_min_revision: u32 = 0 };
 pub const Attached = struct { attached_sessions: ?[]const struct { view: View } = null };
 pub const DataTicket = struct { block_id: BlockId, ticket: []const u8, expires_in_ms: u64 = 0 };
@@ -347,8 +346,6 @@ pub const Record = struct {
 };
 
 pub const Process = struct { pid: i64 = 0, name: []const u8 = "" };
-/// A problem rex reports for a person to see: in the keymap, in a reload's
-/// answer, and in hosts.list for the hosts init.lua declares.
 pub const Diagnostic = struct { source: []const u8 = "", message: []const u8 = "" };
 pub const HostsList = struct { hosts: ?[]const ListedHost = null, diagnostics: ?[]const Diagnostic = null };
 

@@ -5,7 +5,6 @@ const model = @import("model.zig");
 const copy_mode = @import("copy_mode.zig");
 const fit_mod = @import("fit.zig");
 const terminal = @import("terminal.zig");
-const terminal_stream = @import("stream.zig");
 
 const testing = std.testing;
 
@@ -83,7 +82,7 @@ pub fn snapshotBytesAt(allocator: std.mem.Allocator, cols: u16, rows: u16, cell_
     defer source.deinit(allocator);
     if (cell_width_px > 0 and cell_height_px > 0)
         try source.resize(allocator, .{ .cols = cols, .rows = rows, .cell_size_px = .{ .width = cell_width_px, .height = cell_height_px } });
-    var stream = terminal_stream.Stream.init(.{ .allocator = allocator, .handler = .init(&source), .continuation_max_bytes = terminal.continuation_max_bytes });
+    var stream = ghostty.TerminalStream.init(.{ .allocator = allocator, .handler = .init(&source), .continuation_max_bytes = terminal.continuation_max_bytes });
     defer stream.deinit();
     stream.nextSlice(prefix);
     var tail: std.Io.Writer.Allocating = .init(allocator);
@@ -124,9 +123,9 @@ pub fn expectText(client: *terminal.ClientTerminal, expected: []const u8) !void 
 }
 
 pub fn expectReadonly(client: *terminal.ClientTerminal) !void {
-    try std.testing.expectEqualDeep(ghostty.TerminalStream.Handler.Effects.readonly, client.stream.handler.base.terminal.effects);
-    try std.testing.expect(!client.stream.handler.base.terminal.semantic_failure);
-    try std.testing.expectEqual(&client.engine, client.stream.handler.base.terminal.terminal);
+    try std.testing.expectEqualDeep(ghostty.TerminalStream.Handler.Effects.readonly, client.stream.handler.base.effects);
+    try std.testing.expect(!client.stream.handler.base.semantic_failure);
+    try std.testing.expectEqual(&client.engine, client.stream.handler.base.terminal);
 }
 
 pub fn rowText(v: *const model.Viewport, row: usize, buf: []u8) []const u8 {
@@ -139,17 +138,16 @@ pub fn rowText(v: *const model.Viewport, row: usize, buf: []u8) []const u8 {
 }
 
 pub fn put(v: *model.Viewport, row: usize, col: usize, text: []const u8) void {
-    const cells = v.buffer_cells[(v.visible_offset - v.buffer_start) * v.cols ..];
     var x = col;
     var it = (std.unicode.Utf8View.init(text) catch unreachable).iterator();
     while (it.nextCodepointSlice()) |cp| {
         const wide = cp.len == 3;
         var cell: model.Cell = .{ .len = @intCast(cp.len), .width = if (wide) 2 else 1 };
         @memcpy(cell.bytes[0..cp.len], cp);
-        cells[row * v.cols + x] = cell;
+        v.buffer_cells[row * v.cols + x] = cell;
         x += 1;
         if (wide) {
-            cells[row * v.cols + x] = .{ .len = 0, .width = 0 };
+            v.buffer_cells[row * v.cols + x] = .{ .len = 0, .width = 0 };
             x += 1;
         }
     }

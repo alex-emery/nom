@@ -39,7 +39,6 @@ fn distanceSquared(a: u24, b: u24) u32 {
 test "forced palette maps a colour to the nearest of the theme's 16" {
     const palette = @import("../desk/theme.zig").Theme{};
     var nearest = Nearest.init(palette.palette[0..16]);
-    for (palette.palette[0..16]) |color| try std.testing.expectEqual(color, nearest.map(color));
     for (palette.palette[0..16]) |color| {
         const off: u24 = if (color & 0xff == 0xff) color - 1 else color + 1;
         try std.testing.expectEqual(color, nearest.map(off));

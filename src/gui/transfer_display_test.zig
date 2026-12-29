@@ -34,11 +34,6 @@ fn foreignForward(session: api.SessionId) !linux.pid_t {
     return (try os.spawn(rex, &argv, .{ .nowhere, .nowhere, .nowhere }, std.c.environ)).pid;
 }
 
-fn running(pid: linux.pid_t) bool {
-    var status: i32 = 0;
-    return linux.waitpid(pid, &status, linux.W.NOHANG) == 0;
-}
-
 /// The session's tunnel blocks whose tunnel.info has answered, once the
 /// server's clients are known: what the rows decide from.
 const Tunnels = struct {
@@ -119,7 +114,7 @@ pub const Windows = struct {
     }
 };
 
-fn rowAt(list: *c.GtkWidget, index: usize) ?*c.GtkWidget {
+pub fn rowAt(list: *c.GtkWidget, index: usize) ?*c.GtkWidget {
     const row = c.gtk_list_box_get_row_at_index(@ptrCast(@alignCast(list)), @intCast(index)) orelse return null;
     return @ptrCast(row);
 }
@@ -271,7 +266,6 @@ test "the sidebar lists a block rex detaches until its row places it again, and 
     // The list that shows nom's block gone was asked after any close of
     // the other's, on the same connection: the other's still stands.
     try testing.expect(tunnels.has(theirs));
-    try testing.expect(running(foreign));
 
     const keyboard = try rig.startKeyboard();
     _ = try test_rig.openSheet(win, pointer, page.forward_port);
@@ -563,16 +557,11 @@ test "a ctrl+click on a host file's path in a remote pane downloads it into Down
         try ctrlClickOn(r.rig.keyboard(), r.pointer, r.term, host_file);
         try test_pointer.spinUntil(Opened.Count{ .list = &r.opened.files, .n = n }, Opened.Count.reached);
         var want_buf: [600]u8 = undefined;
-        const want = try std.fmt.bufPrint(&want_buf, "{s}/{s}", .{ downloads, name });
+        const want = try std.fmt.bufPrintSentinel(&want_buf, "{s}/{s}", .{ downloads, name }, 0);
         try testing.expectEqualStrings(want, r.opened.files.items[n - 1]);
         var title_buf: [64]u8 = undefined;
         try testing.expectEqualStrings(try std.fmt.bufPrint(&title_buf, "Downloaded {s}", .{name}), (test_rig.toastOf(win, .{ .download = n }) orelse return error.TestNoDownloadToast).title);
-        var contents: [*c]u8 = null;
-        var len: usize = 0;
-        const want_z = try std.heap.c_allocator.dupeSentinel(u8, want, 0);
-        if (c.g_file_get_contents(want_z.ptr, &contents, &len, null) == 0) return error.TestNotDownloaded;
-        defer c.g_free(contents);
-        try testing.expectEqualSlices(u8, &bytes, contents[0..len]);
+        try testing.expect(Holds.reached(.{ .path = want, .want = &bytes }));
     }
 
     try ctrlClickOn(r.rig.keyboard(), r.pointer, r.term, folder);
@@ -1200,19 +1189,6 @@ test "a terminal refuses a pasted folder, alone or among files, with Rex.app's s
     var buf: [64]u8 = undefined;
     try testing.expectEqualStrings(&source.pane.block.text(), pane_test.localText(c.gtk_widget_get_clipboard(win.window).?, &buf));
 }
-
-const ReadsDone = struct {
-    cancel: *c.GCancellable,
-    idle: c.guint,
-
-    fn refs(cancel: *c.GCancellable) c.guint {
-        return @as(*c.GObject, @ptrCast(@alignCast(cancel))).ref_count;
-    }
-
-    fn reached(s: @This()) bool {
-        return refs(s.cancel) <= s.idle;
-    }
-};
 
 const Gone = struct {
     win: *Window,

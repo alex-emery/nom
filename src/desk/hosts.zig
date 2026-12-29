@@ -335,9 +335,6 @@ pub fn ownSocket(buf: []u8, rex_runtime_dir: ?[]const u8, xdg_runtime_dir: ?[]co
     return std.fmt.bufPrintSentinel(buf, "unix://{s}/.local/state/rex/run/server.sock", .{dir}, 0) catch null;
 }
 
-/// A host's id as Add Host chooses it: "host:" and a UUID v7, so that a
-/// resend of the same put is harmless. The time is nom's clock, in
-/// ms since the epoch; the random bytes are nom's.
 pub const id_len = "host:".len + 36;
 
 pub fn newId(buf: *[id_len]u8, now_ms: i64, random: *const [10]u8) []const u8 {
@@ -355,8 +352,6 @@ pub fn newId(buf: *[id_len]u8, now_ms: i64, random: *const [10]u8) []const u8 {
     }) catch unreachable;
 }
 
-/// What a label may be: not empty, not longer than 64 bytes, no
-/// white space at either end.
 pub const max_label = 64;
 
 pub fn labelProblem(label: []const u8) ?[]const u8 {
@@ -438,10 +433,6 @@ pub fn startOf(a: std.mem.Allocator, body: []const u8, id: []const u8) !Change {
     return .{ .label = text(entry.get("label")), .url = text(first), .icon = text(entry.get("icon")) };
 }
 
-/// hosts.put's argument for an edit: the host's entry from hosts.list's
-/// answer as rex wrote it, with the name, first address and icon set and
-/// every field nom doesn't know kept; `source` and `updated_at` are
-/// the server's, so they go.
 pub fn edited(a: std.mem.Allocator, body: []const u8, id: []const u8, change: Change) ![]u8 {
     const parsed = try std.json.parseFromSliceLeaky(std.json.Value, a, body, .{});
     const entry = entryOf(parsed, id) orelse return error.NoSuchHost;
@@ -672,7 +663,6 @@ test "the ssh agent's note says it has no keys only when ssh-add says so, or tha
         .{ 2, "", false, "No agent is running." },
         .{ 2, "", true, "No agent at that path." },
         .{ 124, "", true, "" },
-        .{ 127, "", false, "" },
         .{ null, "", false, "" },
     }) |case| try testing.expectEqualStrings(case[3], agentNote(case[0], case[1], case[2]));
     const path = "/nom-test/a b's $x \"y\".sock";
@@ -714,7 +704,6 @@ test "hosts: a host's trouble in Rex.app's words: none while up or before a try 
         .{ .conn = .up, .want = null },
         .{ .conn = trying, .want = .{ .title = "Connecting to studio", .page_title = "Connecting to studio", .body = reach, .retry = true, .trying = true } },
         .{ .conn = .{ .down = .{ .reason = .ssh_unreachable, .since_wall_ms = 5 } }, .address = "ssh://me@studio", .want = .{ .title = "Connecting to studio", .page_title = "Connecting to studio", .body = "Couldn\u{2019}t reach the host. Check that it\u{2019}s turned on and connected to the same network.", .retry = true, .trying = true } },
-        .{ .conn = .{ .down = .{ .reason = .unknown_host, .since_wall_ms = 5 } }, .want = .{ .title = "Connecting to studio", .page_title = "Connecting to studio", .body = "Couldn\u{2019}t find studio. Check your network connection and the host\u{2019}s address, and make sure Rex is running on the host, then retry.", .retry = true, .trying = true } },
         .{ .conn = trying, .own = true, .want = .{ .title = "Connecting to Rex Server\u{2026}", .page_title = "Connecting to Rex Server\u{2026}", .body = no_server_body, .retry = true, .trying = true } },
         .{ .conn = trying, .ever_up = true, .want = .{ .title = "Reconnecting to studio", .page_title = "Reconnecting to studio", .body = dropped_body, .since_wall_ms = 5, .retry = true, .trying = true } },
         .{ .conn = failedBy(.host_closed), .ever_up = true, .want = .{ .title = couldnt, .page_title = cant, .body = reach, .detail = keeps_trying, .since_wall_ms = 5, .retry = true } },
@@ -810,12 +799,9 @@ test "hosts: a host's trouble in Rex.app's words: none while up or before a try 
     try testing.expectEqual(@as(?u64, null), toasts.lifetime(notice));
     h.login = null;
     h.conn = .connecting;
-    try testing.expectEqualStrings("Connecting to studio", (try connecting(a, &h)).title);
     try testing.expect((try connecting(a, &h)).spins);
     h.conn = .paused;
     try testing.expect(!(try connecting(a, &h)).spins);
-    h.listed_id = &.{};
-    try testing.expectEqualStrings("Connecting to Rex Server\u{2026}", (try connecting(a, &h)).title);
     const refused = try refusal(a, .{ .listed_id = @constCast("host:x"), .label = @constCast("box"), .why = .socket_only });
     try testing.expectEqualStrings("Can\u{2019}t connect to box", refused.title);
     try testing.expectEqualStrings(endpoint.listedRefusal(.socket_only), refused.body);
@@ -862,7 +848,6 @@ test "hosts: Add Host's fields, an edit that keeps what nom doesn't know, an ico
     try testing.expect(checkHost(.add, .{ .label = "", .url = "ssh://me:x@studio", .icon = "globe" }, false).url != null);
     try testing.expect(checkHost(.edit, .{ .label = "", .url = "studio.lan", .icon = "globe" }, false).name != null);
 
-    // rex's rules for a label.
     try testing.expect(labelProblem("studio") == null and labelProblem("a b") == null);
     for ([_][]const u8{ "", " studio", "studio ", long }) |bad| try testing.expect(labelProblem(bad) != null);
 

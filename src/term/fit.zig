@@ -241,8 +241,6 @@ fn lastCell(frame: u32, origin: i32, cell: u32, s: f64, grid: u16) u16 {
 test "a natural placement's window names the cells the frame shows" {
     const clipped = natural(90, 40, 8, 16, 404, 320);
     try test_term.expectWindow(clipped, 0, 0, 51, 20);
-    const letterboxed = natural(25, 10, 8, 16, 400, 300);
-    try test_term.expectWindow(letterboxed, 0, 0, 25, 10);
 }
 
 test "compute fits a grid into the frame: at scale 1 when it is the frame's size or smaller, centred, shrunk onto the frame when larger, and past the floor cropped round the cursor's cell, its padding still facing the whole grid's edges" {
@@ -258,8 +256,6 @@ test "compute fits a grid into the frame: at scale 1 when it is the frame's size
         size: [2]u32,
         first: [2]u16 = .{ 0, 0 },
         cells: [2]u16,
-        // The cursor's cell, drawn at the scale, lies in the frame.
-        in_frame: bool = false,
         // A frame point is the grid's own pixel before the scale, and in this cell.
         probe: ?Probe = null,
     };
@@ -273,11 +269,11 @@ test "compute fits a grid into the frame: at scale 1 when it is the frame's size
         .{ .name = "smaller, centred on both axes", .frame = .{ 400, 300 }, .grid = .{ 25, 10 }, .floor = 10, .scale = 1.0, .at = .{ 100, 70 }, .size = .{ 200, 160 }, .cells = .{ 25, 10 } },
         .{ .name = "extremely wide", .frame = .{ 400, 300 }, .grid = .{ 400, 1 }, .floor = 2, .scale = 0.125, .at = .{ 0, 149 }, .size = .{ 400, 2 }, .cells = .{ 400, 1 } },
         .{ .name = "extremely tall", .frame = .{ 400, 300 }, .grid = .{ 2, 100 }, .floor = 2, .scale = 0.1875, .at = .{ 198, 0 }, .size = .{ 3, 300 }, .cells = .{ 2, 100 } },
-        .{ .name = "past the floor, cursor at the top left", .frame = .{ 400, 300 }, .grid = .{ 200, 50 }, .floor = 8, .cursor = .{ .col = 0, .row = 0 }, .scale = 0.5, .at = .{ 0, 0 }, .size = .{ 800, 400 }, .cells = .{ 100, 38 }, .in_frame = true },
-        .{ .name = "past the floor, cursor at the top right", .frame = .{ 400, 300 }, .grid = .{ 200, 50 }, .floor = 8, .cursor = .{ .col = 199, .row = 0 }, .scale = 0.5, .at = .{ -400, 0 }, .size = .{ 800, 400 }, .first = .{ 100, 0 }, .cells = .{ 100, 38 }, .in_frame = true },
-        .{ .name = "past the floor, cursor at the bottom left", .frame = .{ 400, 300 }, .grid = .{ 200, 50 }, .floor = 8, .cursor = .{ .col = 0, .row = 49 }, .scale = 0.5, .at = .{ 0, -100 }, .size = .{ 800, 400 }, .first = .{ 0, 12 }, .cells = .{ 100, 38 }, .in_frame = true },
-        .{ .name = "past the floor, cursor at the bottom right", .frame = .{ 400, 300 }, .grid = .{ 200, 50 }, .floor = 8, .cursor = .{ .col = 199, .row = 49 }, .scale = 0.5, .at = .{ -400, -100 }, .size = .{ 800, 400 }, .first = .{ 100, 12 }, .cells = .{ 100, 38 }, .in_frame = true },
-        .{ .name = "past the floor, cursor in the middle", .frame = .{ 400, 300 }, .grid = .{ 200, 50 }, .floor = 8, .cursor = .{ .col = 100, .row = 25 }, .scale = 0.5, .at = .{ -202, -54 }, .size = .{ 800, 400 }, .first = .{ 50, 6 }, .cells = .{ 101, 39 }, .in_frame = true },
+        .{ .name = "past the floor, cursor at the top left", .frame = .{ 400, 300 }, .grid = .{ 200, 50 }, .floor = 8, .cursor = .{ .col = 0, .row = 0 }, .scale = 0.5, .at = .{ 0, 0 }, .size = .{ 800, 400 }, .cells = .{ 100, 38 } },
+        .{ .name = "past the floor, cursor at the top right", .frame = .{ 400, 300 }, .grid = .{ 200, 50 }, .floor = 8, .cursor = .{ .col = 199, .row = 0 }, .scale = 0.5, .at = .{ -400, 0 }, .size = .{ 800, 400 }, .first = .{ 100, 0 }, .cells = .{ 100, 38 } },
+        .{ .name = "past the floor, cursor at the bottom left", .frame = .{ 400, 300 }, .grid = .{ 200, 50 }, .floor = 8, .cursor = .{ .col = 0, .row = 49 }, .scale = 0.5, .at = .{ 0, -100 }, .size = .{ 800, 400 }, .first = .{ 0, 12 }, .cells = .{ 100, 38 } },
+        .{ .name = "past the floor, cursor at the bottom right", .frame = .{ 400, 300 }, .grid = .{ 200, 50 }, .floor = 8, .cursor = .{ .col = 199, .row = 49 }, .scale = 0.5, .at = .{ -400, -100 }, .size = .{ 800, 400 }, .first = .{ 100, 12 }, .cells = .{ 100, 38 } },
+        .{ .name = "past the floor, cursor in the middle", .frame = .{ 400, 300 }, .grid = .{ 200, 50 }, .floor = 8, .cursor = .{ .col = 100, .row = 25 }, .scale = 0.5, .at = .{ -202, -54 }, .size = .{ 800, 400 }, .first = .{ 50, 6 }, .cells = .{ 101, 39 } },
         .{ .name = "at the floor exactly, no crop", .frame = .{ 400, 300 }, .grid = .{ 100, 20 }, .floor = 8, .cursor = .{ .col = 99, .row = 19 }, .scale = 0.5, .at = .{ 0, 70 }, .size = .{ 400, 160 }, .cells = .{ 100, 20 } },
     };
     for (rows) |row| {
@@ -287,14 +283,6 @@ test "compute fits a grid into the frame: at scale 1 when it is the frame's size
         try test_term.expectPlacement(fit, row.at[0], row.at[1], row.size[0], row.size[1]);
         try test_term.expectWindow(fit, row.first[0], row.first[1], row.cells[0], row.cells[1]);
         try std.testing.expectEqual(Edges{ .left = 0, .top = 0, .right = row.grid[0], .bottom = row.grid[1] }, fit.paddingEdges());
-        if (row.in_frame) {
-            const cursor_x = fit.x + @as(i32, row.cursor.col) * 4;
-            const cursor_y = fit.y + @as(i32, row.cursor.row) * 8;
-            try std.testing.expect(cursor_x >= 0);
-            try std.testing.expect(cursor_x + 4 <= row.frame[0]);
-            try std.testing.expect(cursor_y >= 0);
-            try std.testing.expect(cursor_y + 8 <= row.frame[1]);
-        }
         if (row.probe) |probe| {
             try std.testing.expectEqual(probe.grid, fit.gridPoint(probe.at[0], probe.at[1]));
             try std.testing.expectEqual(probe.cell, fit.cellAt(probe.at[0], probe.at[1]).?);

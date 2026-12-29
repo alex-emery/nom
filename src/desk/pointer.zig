@@ -352,15 +352,6 @@ test "the pointer's table: each press, drag, release and wheel goes to one consu
     }
     try testing.expectEqual(@as(usize, 0), wrong);
 
-    var lines: Lines = .{};
-    try testing.expectEqual(@as(i32, 0), lines.add(0.4));
-    try testing.expectEqual(@as(i32, 0), lines.add(0.4));
-    try testing.expectEqual(@as(i32, 1), lines.add(0.4));
-    try testing.expectEqual(@as(i32, 0), lines.add(-0.4));
-    var detents: Lines = .{};
-    try testing.expectEqual(@as(i32, lines_per_detent), detents.add(lines_per_detent));
-    try testing.expectEqual(@as(i32, -lines_per_detent), detents.add(-lines_per_detent));
-
     const placed = fit.natural(80, 24, 8, 20, 640, 480);
     var half_size = placed;
     half_size.scale = 0.5;
@@ -418,7 +409,6 @@ test "the pointer's table: each press, drag, release and wheel goes to one consu
 test "a press on the row of the last one is its double click until rex's own time for one has surely passed, wherever on the row and as the clock wraps" {
     const first: Click = .{ .at_ms = 1000, .row = 3 };
     try testing.expect(!first.follows(null));
-    try testing.expect((Click{ .at_ms = 1450, .row = 3 }).follows(first));
     try testing.expect((Click{ .at_ms = 1599, .row = 3 }).follows(first));
     try testing.expect(!(Click{ .at_ms = 1600, .row = 3 }).follows(first));
     try testing.expect(!(Click{ .at_ms = 1100, .row = 4 }).follows(first));

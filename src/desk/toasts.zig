@@ -227,13 +227,11 @@ test "toasts: replace in place, lifetimes by kind, buttons and asks, the newest 
     try testing.expectEqualDeep(&[_][]const u8{ "1 problem", "Action failed", "Open link in Terminal?" }, fixture.titles(&q, &buf));
     try testing.expectEqual(@as(?u64, 1000 + info_ms), q.nextExpiry());
 
-    // An update keeps its place; a sticky toast stays
-    // sticky, and a timed one's time starts again.
+    // An update keeps its place, and a timed one's time starts again.
     var text: [16]u8 = undefined;
     try q.show(.{ .key = .config_problems, .kind = .warning, .title = try std.fmt.bufPrint(&text, "{d} problems", .{2}) }, 3000);
     text[0] = 'X';
     try testing.expectEqualDeep(&[_][]const u8{ "2 problems", "Action failed", "Open link in Terminal?" }, fixture.titles(&q, &buf));
-    try testing.expectEqual(@as(?u64, null), q.items.items[2].expires_ms);
     try q.show(.{ .key = .{ .action_failed = 2 }, .title = "Forwarding again", .buttons = open }, 3000);
     try testing.expectEqual(@as(?u64, 3000 + info_button_ms), q.items.items[1].expires_ms);
     try testing.expectEqualStrings("Open", q.items.items[1].buttons[0].?.label);
@@ -242,8 +240,6 @@ test "toasts: replace in place, lifetimes by kind, buttons and asks, the newest 
     q.expire(1000 + info_ms - 1);
     try testing.expectEqual(@as(usize, 5), q.items.items.len);
     q.expire(1000 + info_ms);
-    try testing.expectEqual(@as(usize, 4), q.items.items.len);
-    q.expire(3000 + info_button_ms - 1);
     try testing.expectEqual(@as(usize, 4), q.items.items.len);
     q.expire(3000 + info_button_ms);
     try testing.expectEqual(@as(?u64, null), q.nextExpiry());

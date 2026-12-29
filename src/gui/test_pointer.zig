@@ -462,8 +462,7 @@ pub fn setOutputRate(hz: u32) !void {
     const rect = (output.get("rect") orelse return error.TestPointerTree).object;
     var command_buffer: [128]u8 = undefined;
     const command = try std.fmt.bufPrintSentinel(&command_buffer, "output {s} resolution {d}x{d}@{d}Hz", .{ output.get("name").?.string, rect.get("width").?.integer, rect.get("height").?.integer, hz }, 0);
-    var reply_buffer: [1024]u8 = undefined;
-    _ = try swaymsg(socket, "command", command.ptr, &reply_buffer);
+    try sway(command);
 }
 
 /// sway's reply to a message of `kind`, with `command` as its payload when

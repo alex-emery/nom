@@ -3,8 +3,9 @@
 `nom-gui`, built from this source and published in this repository's releases,
 contains the third-party works below, and the source tree carries copies of some
 of them and a few more. Each is used under the licence named here, and its
-notice follows. nom's own licence, in [LICENSE](LICENSE), does not cover them,
-and nothing in it limits the rights their licences give you.
+notice follows or is in the file linked there. nom's own licence, in
+[LICENSE](LICENSE), does not cover them, and nothing in it limits the rights
+their licences give you.
 
 ## Code compiled into nom-gui
 
@@ -12,9 +13,12 @@ and nothing in it limits the rights their licences give you.
 
 nom keeps each terminal's state with `ghostty-vt`, the terminal library of
 [Ghostty](https://github.com/ghostty-org/ghostty), at commit
-`0fa3d577a5614150ff8e2c152de5fb9d5c6d2dec`, with one line of its
-`terminal/search/sliding_window.zig` corrected as `build.zig` builds it. MIT
-License:
+`44d45fd828674ec65077366c9aa725a7e4741c71`, with one line of its
+`terminal/search/sliding_window.zig` corrected as `build.zig` builds it. It
+sizes and places icons and emoji with more of Ghostty's source, compiled in
+unchanged from the same commit: `font/Glyph.zig`, `font/Metrics.zig`,
+`font/nerd_font_attributes.zig`, `font/nerd_font_tables.zig`, `unicode/lut.zig`
+and `unicode/symbols_table.zig`. MIT License:
 
 ```text
 MIT License
@@ -41,7 +45,12 @@ SOFTWARE.
 ```
 
 nom's own source also carries one function taken from Ghostty, `decodePng` in
-`src/term/terminal.zig`, under the same licence.
+`src/term/terminal.zig`, under the same licence, and draws a curly underline to
+the measurements of Ghostty's.
+
+Ghostty generates `font/nerd_font_tables.zig` from the glyph rules in Nerd
+Fonts' font patcher, which is under the MIT License, Copyright (c) 2014 Ryan L
+McIntyre (see [Symbols Nerd Font](#symbols-nerd-font)).
 
 Ghostty's terminal code in turn contains a UTF-8 decoder based on Bjoern
 Hoehrmann's (see [Bjoern Hoehrmann's UTF-8 decoder](#bjoern-hoehrmanns-utf-8-decoder)),
@@ -270,6 +279,26 @@ link the compiled version of this file with other programs, and to distribute
 those programs without any restriction coming from the use of this file."
 
 ## Assets embedded in nom-gui
+
+### Symbols Nerd Font
+
+`SymbolsNerdFont-Regular.ttf` 3.4.0, unchanged, from
+[Nerd Fonts](https://github.com/ryanoasis/nerd-fonts), in the package Ghostty
+pins. The font gathers icons from the sets listed in
+[SYMBOLS-NERD-FONT-NOTICES.txt](src/gui/fonts/SYMBOLS-NERD-FONT-NOTICES.txt),
+which gives each set's copyright line, or its authors where the set has none,
+its licence, and those licences' texts, Nerd Fonts' own included. Every set's
+licence allows bundling. Material Design Icons, under the Apache License 2.0,
+says some of its icons keep licences of their own and doesn't say which.
+
+### Noto Color Emoji and Noto Emoji
+
+`NotoColorEmoji.ttf` 2.051 (Copyright 2022 Google Inc.) and
+`NotoEmoji-Regular.ttf` 3.005 (Copyright 2013 Google LLC), unchanged, from
+[Noto Emoji](https://github.com/googlefonts/noto-emoji), in Ghostty's package.
+Both are under the SIL Open Font License 1.1, in
+[NOTO-EMOJI-LICENSE.txt](src/gui/fonts/NOTO-EMOJI-LICENSE.txt). Noto is a
+trademark of Google Inc.
 
 ### Terminal colour themes
 

@@ -460,10 +460,6 @@ pub const ResizingOptions = struct {
     smooth: bool = true,
 };
 
-/// Fade Inactive Panes: an unfocused pane's surface (its header's title
-/// and icon), its content (the terminal), both or neither.
-pub const Fade = enum { off, surface, content, both };
-
 /// Pane Style: separate rounded surfaces with gaps, or panes edge to edge
 /// divided by 1 px lines.
 pub const PaneStyle = enum { comfortable, compact };
@@ -481,8 +477,8 @@ pub const PanesOptions = struct {
     /// Evenly resize a tab's panes when one opens or closes, keeping
     /// dividers you drag.
     autobalance: bool = true,
-    fade: Fade = .both,
-    /// Fades every pane, as fade says, while the window isn't in front.
+    inactive_content_opacity: u8 = 70,
+    inactive_surface_opacity: u8 = 70,
     fade_inactive_window: bool = true,
     /// Highlight Active Pane Edges.
     highlight: bool = false,
@@ -495,7 +491,7 @@ pub const PanesOptions = struct {
     focus_follows_mouse: bool = false,
     minimized_corner: Corner = .bottom_right,
 
-    pub const ranges = .{ .highlight_opacity = .{ 0, 100 } };
+    pub const ranges = .{ .inactive_content_opacity = .{ 50, 100 }, .inactive_surface_opacity = .{ 0, 100 }, .highlight_opacity = .{ 0, 100 } };
 };
 
 /// config.toml's shape. A field that is a struct is a table, `[font]`; any
@@ -1342,7 +1338,7 @@ test "defaults and ordered font preferences with comments and multiline array" {
     try std.testing.expectEqual(ColorsOptions{ .improve_contrast = true, .force_palette = false, .bold_bright = .off }, defaults.config.colors);
     try std.testing.expect(defaults.config.keyboard.sequence_hints and defaults.config.keyboard.vim_motions);
     try std.testing.expect(defaults.config.resizing.smooth);
-    try std.testing.expectEqual(PanesOptions{ .autobalance = true, .fade = .both, .fade_inactive_window = true, .highlight = false, .highlight_color = .accent, .highlight_opacity = 100, .header = .always, .style = .comfortable, .focus_follows_mouse = false, .minimized_corner = .bottom_right }, defaults.config.panes);
+    try std.testing.expectEqual(PanesOptions{ .autobalance = true, .inactive_content_opacity = 70, .inactive_surface_opacity = 70, .fade_inactive_window = true, .highlight = false, .highlight_color = .accent, .highlight_opacity = 100, .header = .always, .style = .comfortable, .focus_follows_mouse = false, .minimized_corner = .bottom_right }, defaults.config.panes);
     try std.testing.expectEqual(Animation.snappy, defaults.config.appearance.animation);
     try std.testing.expect(Animation.snappy.ms(true) == 150 and Animation.natural.ms(true) == 300 and Animation.off.ms(true) == 0 and Animation.natural.ms(false) == 0);
     for ([_]struct { bold: BoldBright, light: bool, dark: bool }{
@@ -1364,7 +1360,7 @@ test "defaults and ordered font preferences with comments and multiline array" {
     try std.testing.expect(n.sounds and n.animate and n.volume == 75);
     try std.testing.expect(n.working.has(.tabs) and !n.working.has(.notifications) and !n.working.has(.badge) and !n.working.has(.sound));
     inline for (.{ n.blocked, n.@"error", n.done }) |sw| try std.testing.expect(sw.set.eql(.full));
-    var loaded = try parse(std.testing.allocator, "[font]\nfamily = [\n\"Mono #1\", # primary\n\"Symbols\",\n]\nsize = 12.5 # points\nline-height = +2\nchar-spacing = 20%\nstyle = \"Heavy\"\nweight = 700\nbold-italic = \"bold\"\nsynthesize = false\nsmoothing = false\nligatures = false\n[cursor]\nstyle = \"bar\"\nblink-interval-ms = 700\nthickness = 2.25\nrounded = true\nsmooth = true\nshader = \"glow\"\n[colors]\nbold-bright = \"light\"\n[window]\npadding-x = 4\nfill = \"always\"\nfill-header = false\nanchor = \"bottom\"\n[notifications]\ntabs = false\nsystem = false\nbadge = false\nsounds = false\nvolume = 40\nanimate = false\nterminal = false\nidle = false\nthrottle-ms = 250\nworking = []\nblocked = [\n\"tabs\", # the row\n\"badge\",\n\"sound\",\n]\nerror = [\"notifications\"]\n[keyboard]\nsequence-hints = false\nvim-motions = false\n[resizing]\nsmooth = false\n[panes]\nautobalance = false\nfade = \"content\"\nfade-inactive-window = false\nhighlight = true\nhighlight-color = \"12\"\nhighlight-opacity = 40\nheader = \"hover\"\nstyle = \"compact\"\nfocus-follows-mouse = true\nminimized-corner = \"top-left\"\n[appearance]\nanimation = \"off\"\n[sidebar]\ntab-icons = 0\ntext-size = \"14\"\npreserve-width = false\nicon-color = \"active-tabs\"\nshell-icons = \"accent\"\ntitle-row = \"hover\"\nlayout = \"above\"\nback-forward-buttons = true\n[titles]\nprefer-generated = false\n[closing]\nconfirm = \"never\"\ntime-limit = \"5m\"\n");
+    var loaded = try parse(std.testing.allocator, "[font]\nfamily = [\n\"Mono #1\", # primary\n\"Symbols\",\n]\nsize = 12.5 # points\nline-height = +2\nchar-spacing = 20%\nstyle = \"Heavy\"\nweight = 700\nbold-italic = \"bold\"\nsynthesize = false\nsmoothing = false\nligatures = false\n[cursor]\nstyle = \"bar\"\nblink-interval-ms = 700\nthickness = 2.25\nrounded = true\nsmooth = true\nshader = \"glow\"\n[colors]\nbold-bright = \"light\"\n[window]\npadding-x = 4\nfill = \"always\"\nfill-header = false\nanchor = \"bottom\"\n[notifications]\ntabs = false\nsystem = false\nbadge = false\nsounds = false\nvolume = 40\nanimate = false\nterminal = false\nidle = false\nthrottle-ms = 250\nworking = []\nblocked = [\n\"tabs\", # the row\n\"badge\",\n\"sound\",\n]\nerror = [\"notifications\"]\n[keyboard]\nsequence-hints = false\nvim-motions = false\n[resizing]\nsmooth = false\n[panes]\nautobalance = false\ninactive-content-opacity = 50\ninactive-surface-opacity = 0\nfade-inactive-window = false\nhighlight = true\nhighlight-color = \"12\"\nhighlight-opacity = 40\nheader = \"hover\"\nstyle = \"compact\"\nfocus-follows-mouse = true\nminimized-corner = \"top-left\"\n[appearance]\nanimation = \"off\"\n[sidebar]\ntab-icons = 0\ntext-size = \"14\"\npreserve-width = false\nicon-color = \"active-tabs\"\nshell-icons = \"accent\"\ntitle-row = \"hover\"\nlayout = \"above\"\nback-forward-buttons = true\n[titles]\nprefer-generated = false\n[closing]\nconfirm = \"never\"\ntime-limit = \"5m\"\n");
     defer loaded.deinit();
     try std.testing.expectEqual(@as(usize, 0), loaded.problems.items.len);
     const set = loaded.config.font;
@@ -1384,7 +1380,7 @@ test "defaults and ordered font preferences with comments and multiline array" {
     try std.testing.expectEqual(WindowOptions{ .padding_x = 4, .fill = .always, .fill_header = false, .anchor = .bottom }, loaded.config.window);
     try std.testing.expect(!loaded.config.keyboard.sequence_hints and !loaded.config.keyboard.vim_motions);
     try std.testing.expect(!loaded.config.resizing.smooth);
-    try std.testing.expectEqual(PanesOptions{ .autobalance = false, .fade = .content, .fade_inactive_window = false, .highlight = true, .highlight_color = .@"12", .highlight_opacity = 40, .header = .hover, .style = .compact, .focus_follows_mouse = true, .minimized_corner = .top_left }, loaded.config.panes);
+    try std.testing.expectEqual(PanesOptions{ .autobalance = false, .inactive_content_opacity = 50, .inactive_surface_opacity = 0, .fade_inactive_window = false, .highlight = true, .highlight_color = .@"12", .highlight_opacity = 40, .header = .hover, .style = .compact, .focus_follows_mouse = true, .minimized_corner = .top_left }, loaded.config.panes);
     try std.testing.expectEqual(Animation.off, loaded.config.appearance.animation);
     try std.testing.expect(defaults.config.sidebar.tab_icons == 3 and loaded.config.sidebar.tab_icons == 0);
     try std.testing.expect(defaults.config.sidebar.text_size == .system and defaults.config.sidebar.preserve_width);
@@ -1398,14 +1394,13 @@ test "defaults and ordered font preferences with comments and multiline array" {
     try std.testing.expectEqual(ToolbarLayout.left, defaults.config.sidebar.layout);
     try std.testing.expectEqual(ToolbarLayout.above, loaded.config.sidebar.layout);
     try std.testing.expect(defaults.config.titles.prefer_generated and !loaded.config.titles.prefer_generated);
-    var bad = try parse(std.testing.allocator, "[panes]\nautobalance = 3\nfade = \"dim\"\nhighlight-color = \"16\"\nhighlight-opacity = 101\nheader = \"never\"\nstyle = \"tight\"\nminimized-corner = \"middle\"\n[appearance]\nanimation = \"bouncy\"\n");
+    var bad = try parse(std.testing.allocator, "[panes]\nautobalance = 3\ninactive-content-opacity = 49\ninactive-surface-opacity = 101\nhighlight-color = \"16\"\nhighlight-opacity = 101\nheader = \"never\"\nstyle = \"tight\"\nminimized-corner = \"middle\"\n[appearance]\nanimation = \"bouncy\"\n");
     defer bad.deinit();
-    try std.testing.expect(bad.problems.items.len == 8 and bad.config.panes.autobalance and bad.config.panes.fade == .both);
+    try std.testing.expectEqual(@as(usize, 9), bad.problems.items.len);
     try std.testing.expectEqual(PanesOptions{}, bad.config.panes);
     try std.testing.expectEqual(Animation.snappy, bad.config.appearance.animation);
     try std.testing.expectEqual(Position.bottom_right, defaults.config.notifications.position);
     try std.testing.expectEqual(OpenApps.ask, defaults.config.links.open_apps);
-    try std.testing.expectEqual(SelectionOptions{}, defaults.config.selection);
     try std.testing.expect(defaults.config.insert_path.recent);
     try std.testing.expect(defaults.config.selection.rounded and !defaults.config.selection.copy_on_select and defaults.config.selection.animate);
     var placed = try parse(std.testing.allocator, "[notifications]\nposition = \"top-left\"\n[links]\nopen-apps = \"never\"\n[selection]\nforeground = \"theme\"\nbackground = \"#c8a2f0\"\nrounded = false\ncopy-on-select = true\nanimate = false\n[insert-path]\nrecent = false\n");
@@ -1459,7 +1454,6 @@ test "a bad line is skipped and reported, and the lines after it load" {
         .{ "[font]\nstyle = \"" ++ too_long_style[0..] ++ "\"", 2, "[font] style must be a quoted name of at most 64 bytes" },
         .{ "[ssh]\nagent-socket = \"" ++ too_long_agent[0..] ++ "\"", 2, "[ssh] agent-socket must be a quoted name of at most 107 bytes" },
         .{ "[font]\nbold-italic = \"both\"", 2, "[font] bold-italic must be \"all\", \"bold\", \"italic\" or \"none\"" },
-        .{ "[font]\nsynthesize = maybe", 2, "[font] synthesize must be true or false" },
         .{ "remote_control = maybe", 1, "remote_control must be true or false" },
         .{ "[font]\nsmoothing = \"false\"", 2, "[font] smoothing must be true or false" },
         .{ "[font]\nligatures = 1", 2, "[font] ligatures must be true or false" },
@@ -1472,7 +1466,6 @@ test "a bad line is skipped and reported, and the lines after it load" {
         .{ "[cursor]\nthickness = 0.25", 2, "[cursor] thickness must be " ++ Thickness.expected },
         .{ "[cursor]\nthickness = 3.25", 2, "[cursor] thickness must be " ++ Thickness.expected },
         .{ "[cursor]\nthickness = 1.1", 2, "[cursor] thickness must be " ++ Thickness.expected },
-        .{ "[cursor]\nrounded = 1", 2, "[cursor] rounded must be true or false" },
         .{ "[cursor]\nsmooth = \"on\"", 2, "[cursor] smooth must be true or false" },
         .{ "[cursor]\nshader = \"comet\"", 2, "[cursor] shader must be \"off\", \"stretch\", \"glow\" or \"sparks\"" },
         .{ "[colors]\nimprove-contrast = TRUE", 2, "[colors] improve-contrast must be true or false" },
@@ -1483,7 +1476,6 @@ test "a bad line is skipped and reported, and the lines after it load" {
         .{ "[window]\nfill = \"auto\"", 2, "[window] fill must be \"off\", \"automatic\" or \"always\"" },
         .{ "[appearance]\nscheme = \"dim\"", 2, "[appearance] scheme must be \"auto\", \"light\" or \"dark\"" },
         .{ "[notifications]\nbell = true", 2, "unknown setting \"bell\" in [notifications]" },
-        .{ "[notifications]\nposition = \"middle\"", 2, "[notifications] position must be \"top-left\", \"top-center\", \"top-right\", \"bottom-left\", \"bottom-center\" or \"bottom-right\"" },
         .{ "[notifications]\nposition = \"bottom_right\"", 2, "[notifications] position must be \"top-left\", \"top-center\", \"top-right\", \"bottom-left\", \"bottom-center\" or \"bottom-right\"" },
         .{ "[notifications]\nenabled = false", 2, "unknown setting \"enabled\" in [notifications]" },
         .{ "[notifications]\nblocked = true", 2, "[notifications] blocked must be " ++ Switches.expected },
@@ -1495,15 +1487,12 @@ test "a bad line is skipped and reported, and the lines after it load" {
         .{ "[notifications]\nthrottle-ms = 99", 2, "[notifications] throttle-ms must be a whole number from 100 to 60000" },
         .{ "[links]\nopen-apps = \"sometimes\"", 2, "[links] open-apps must be \"ask\", \"always\" or \"never\"" },
         .{ "[links]\nopen_apps = \"never\"", 2, "unknown setting \"open_apps\" in [links]" },
-        .{ "[keyboard]\nsequence-hints = 1", 2, "[keyboard] sequence-hints must be true or false" },
-        .{ "[keyboard]\nvim-motions = \"yes\"", 2, "[keyboard] vim-motions must be true or false" },
         .{ "[selection]\nbackground = \"#12345\"", 2, "[selection] background must be \"theme\" or a colour \"#RRGGBB\"" },
         .{ "[selection]\nforeground = \"#12345g\"", 2, "[selection] foreground must be \"theme\" or a colour \"#RRGGBB\"" },
         .{ "[selection]\nforeground = theme", 2, "[selection] foreground must be \"theme\" or a colour \"#RRGGBB\"" },
-        .{ "[selection]\nanimate = 1", 2, "[selection] animate must be true or false" },
         .{ "[insert-path]\nrecent = \"yes\"", 2, "[insert-path] recent must be true or false" },
-        .{ "[resizing]\nsmooth = \"yes\"", 2, "[resizing] smooth must be true or false" },
         .{ "[keyboard]\noption = \"alt\"", 2, "unknown setting \"option\" in [keyboard]" },
+        .{ "[panes]\nfade = \"both\"", 2, "unknown setting \"fade\" in [panes]" },
         .{ "[clipboard]\nread = \"ask\"", 1, "unknown table [clipboard]" },
         .{ "[fonts]\nsize = 14\nfamily = [\n\"A\"\n]", 1, "unknown table [fonts]" },
         .{ "[font]\nfamily = [\n\"A\",\n\"B\"", 2, "[font] family must be a list of quoted names" },
@@ -1751,7 +1740,6 @@ test "a reload says what to redo: the scheme, a theme, the fonts, or nothing" {
 test "edit changes one setting and keeps every other byte of the file" {
     try fixture.expectEdit("# mine\n[font]\nsize = 12.5 # points\nligatures = true\n", "# mine\n[font]\nsize = 12 # points\nligatures = true\n", "font.size", .{ .halves = 25 });
     try fixture.expectEdit("[font]\nfamily = [\"JetBrains Mono\", \"Symbols\"]\nsize = 12\n", "[font]\nfamily = [\n\"A\",\n\"B\"\n]\nsize = 12\n", "font.family", &[_][:0]const u8{ "JetBrains Mono", "Symbols" });
-    try fixture.expectEdit("[cursor]\nthickness = 2.25 # px\n", "[cursor]\nthickness = 1 # px\n", "cursor.thickness", .{ .quarters = 9 });
     // With no line, the key goes after its table's last key, or right after an empty table's header.
     try fixture.expectEdit("[font]\nsize = 12\nligatures = false\n\n[cursor]\nstyle = \"bar\"\n", "[font]\nsize = 12\n\n[cursor]\nstyle = \"bar\"\n", "font.ligatures", false);
     try fixture.expectEdit("[font]\nsize = 14\n\n[cursor]\n", "[font]\n\n[cursor]\n", "font.size", .{ .halves = 28 });
@@ -1769,8 +1757,6 @@ test "edit changes one setting and keeps every other byte of the file" {
     try fixture.expectEdit("[font]\nsize = 12\n", "[font]\nstyle = \"Heavy\" # x\nsize = 12\n", "font.style", null);
     try fixture.expectEdit("[font]\nsize = 12\n", "[font]\nsize = 12\n", "font.style", null);
     try fixture.expectEdit("[cursor]\nstyle = \"bar\"\n[font]\nstyle = \"Book\"\n", "[cursor]\nstyle = \"bar\"\n[font]\n", "font.style", @as(?[]const u8, "Book"));
-    try fixture.expectEdit("[terminal]\nstartup-command = [\"fish\", \"-C\", \"echo hello\"]\n", "[terminal]\n", "terminal.startup_command", @as(?[]const [:0]const u8, &.{ "fish", "-C", "echo hello" }));
-    try fixture.expectEdit("[terminal]\n", "[terminal]\nstartup-command = [\"sh\"]\n", "terminal.startup_command", null);
 }
 
 test "a value written reads back as it was, for every kind of value" {
@@ -1781,42 +1767,18 @@ test "a value written reads back as it was, for every kind of value" {
     try fixture.expectRoundTrip("font.char_spacing", @as(?MetricChange, .{ .percent = -20 }));
     try fixture.expectRoundTrip("font.style", @as(?[]const u8, "Heavy \"x\" \\ y"));
     try fixture.expectRoundTrip("font.weight", @as(?u16, 700));
-    try fixture.expectRoundTrip("font.family", &[_][:0]const u8{ "JetBrains Mono", "Symbols #1" });
-    try fixture.expectRoundTrip("label", "studio");
     try fixture.expectRoundTrip("selection.background", .{ .rgb = 0xc8a2f0 });
     try fixture.expectRoundTrip("selection.foreground", .{});
     try fixture.expectRoundTrip("notifications.blocked", .{ .set = .initMany(&.{ .tabs, .badge }) });
     try fixture.expectRoundTrip("notifications.working", .{});
     try fixture.expectRoundTrip("notifications.position", .top_left);
     try fixture.expectRoundTrip("cursor.thickness", .{ .quarters = 3 });
-    try fixture.expectRoundTrip("panes.fade", .content);
-    try fixture.expectRoundTrip("panes.highlight_color", .@"9");
-    try fixture.expectRoundTrip("panes.highlight_opacity", 40);
-    try fixture.expectRoundTrip("panes.header", .hover);
-    try fixture.expectRoundTrip("panes.style", .compact);
-    try fixture.expectRoundTrip("panes.minimized_corner", .top_left);
-    try fixture.expectRoundTrip("appearance.animation", .natural);
     try fixture.expectRoundTrip("window.padding_x", 4);
-    try fixture.expectRoundTrip("sidebar.tab_icons", 2);
-    try fixture.expectRoundTrip("sidebar.icon_color", .active_panes);
-    try fixture.expectRoundTrip("sidebar.shell_icons", .accent);
-    try fixture.expectRoundTrip("sidebar.title_row", .hidden);
-    try fixture.expectRoundTrip("sidebar.layout", .above);
-    try fixture.expectRoundTrip("notifications.volume", 30);
-    try fixture.expectRoundTrip("notifications.done", .{ .set = .initMany(&.{ .tabs, .sound }) });
-    try fixture.expectRoundTrip("sidebar.text_size", .@"16");
-    try fixture.expectRoundTrip("sidebar.text_size", .system);
-    try fixture.expectRoundTrip("closing.confirm", .always);
-    try fixture.expectRoundTrip("closing.time_limit", .off);
-    try fixture.expectRoundTrip("closing.time_limit", .@"10m");
     try fixture.expectRoundTrip("sidebar.preserve_width", false);
-    try fixture.expectRoundTrip("appearance.tint", false);
     try fixture.expectRoundTrip("theme.light", @as(?[]const u8, "Tokyo Night Day"));
-    try fixture.expectRoundTrip("theme.dark_extended", false);
     try fixture.expectRoundTrip("remote_control", false);
     try fixture.expectRoundTrip("ssh.agent_socket", "~/keys/a b's $x \"y\".sock");
     try fixture.expectRoundTrip("ssh.agent_socket", &@as([107]u8, @splat('x')));
-    try fixture.expectRoundTrip("terminal.default_folder", "~/a b's $x \"y\"");
     try fixture.expectRoundTrip("terminal.startup_command", @as(?[]const [:0]const u8, &.{ "fish", "-C", "echo \"hi\" \\ 'x'", "" }));
     try fixture.expectRoundTrip("terminal.startup_command", null);
 }

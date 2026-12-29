@@ -3,9 +3,10 @@ const std = @import("std");
 
 pub const path = "/api/control";
 pub const subprotocol = "rex.control.v1";
-pub const api_revision: u32 = 64;
+pub const api_revision: u32 = 75;
 pub const api_min_revision: u32 = 27;
 pub const undoable_for_secs_since: u32 = 33;
+pub const conflict_since: u32 = 75;
 pub const client_version = @import("build_options").version;
 /// rex's bounds: a hello under 512 bytes, a client label of at most 64.
 pub const max_hello_bytes = 512;
@@ -48,6 +49,10 @@ pub const CallError = struct {
     message: []const u8,
     status: u16,
 };
+
+pub fn tooLarge(a: std.mem.Allocator, id: u64, max_message_bytes: usize) error{OutOfMemory}![]u8 {
+    return std.fmt.allocPrint(a, "{{\"type\":\"response\",\"id\":\"{d}\",\"seq\":0,\"error\":{{\"code\":\"too_large\",\"message\":\"This host takes up to {d} MB at a time.\",\"status\":413}}}}", .{ id, max_message_bytes >> 20 });
+}
 
 pub const Body = union(enum) {
     ok: []const u8,
@@ -184,10 +189,10 @@ test "a welcome, a response, an error and an event decode" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const welcome_text = try a.dupe(u8, "{\"type\":\"welcome\",\"protocol\":\"rex.control.v1\",\"api_revision\":64,\"limits\":{\"max_message_bytes\":1048576},\"client\":{\"id\":\"client:x\",\"reconnect_token\":\"t\",\"resumed\":true}}");
+    const welcome_text = try a.dupe(u8, "{\"type\":\"welcome\",\"protocol\":\"rex.control.v1\",\"api_revision\":75,\"limits\":{\"max_message_bytes\":1048576},\"client\":{\"id\":\"client:x\",\"reconnect_token\":\"t\",\"resumed\":true}}");
     const w = (try decode(a, welcome_text)).welcome;
     @memset(welcome_text, 0);
-    try testing.expectEqual(@as(u32, 64), w.api_revision);
+    try testing.expectEqual(@as(u32, 75), w.api_revision);
     try testing.expectEqualStrings("client:x", w.client_id);
     try testing.expectEqualStrings("t", w.reconnect_token);
     try testing.expect(w.resumed);
@@ -210,7 +215,7 @@ test "a request, the hello and a close's hold for Undo Close encode as rex reads
     try testing.expectEqualStrings("{\"type\":\"request\",\"id\":\"7\",\"method\":\"session.view\",\"payload\":{}}", req);
     const hello = try encodeHello(testing.allocator, .{});
     defer testing.allocator.free(hello);
-    try testing.expect(std.mem.indexOf(u8, hello, "\"api_revision\":64") != null);
+    try testing.expect(std.mem.indexOf(u8, hello, "\"api_revision\":75") != null);
     try testing.expect(std.mem.indexOf(u8, hello, "\"api_min_revision\":27") != null);
     try testing.expect(std.mem.indexOf(u8, hello, "\"kind\":\"app\"") != null);
     try testing.expect(std.mem.indexOf(u8, hello, "\"version\":\"" ++ client_version ++ "\"") != null);

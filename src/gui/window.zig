@@ -113,8 +113,6 @@ const ActionCall = struct {
     }
 };
 
-/// A prompt showing, and when it stops showing, on `clock`: its timeout_ms
-/// after it came, or 0.
 const OpenPrompt = struct { host: store_mod.HostHandle, gen: ?u64, p: *prompts.Prompt, due: u64 = 0 };
 
 /// A call whose answer shows a session and tab, waited on by owner until rex
@@ -122,6 +120,19 @@ const OpenPrompt = struct { host: store_mod.HostHandle, gen: ?u64, p: *prompts.P
 /// where rex moved the focus, asserting no tab; a Back keeps where it
 /// started.
 const Arrival = struct { block: api.BlockId, alone: bool = false };
+const Script = struct {
+    host: store_mod.HostHandle,
+    asked: union(enum) { perform: prompts.Perform, queued: struct { act: prompts.Queued, boxed: bool, follows: bool } },
+    view: ?u64 = null,
+
+    fn reads(self: *const Script) ?actions.Action {
+        const r = switch (self.asked) {
+            .queued => |q| prompts.resolve(q.act.name, q.act.args),
+            .perform => |p| if (p.block_id == null) prompts.resolve(p.action, .of(p.args)) else null,
+        } orelse return null;
+        return if (actions.readsView(r.action)) r.action else null;
+    }
+};
 const Follow = struct { host: store_mod.HostHandle, owner: ?store_mod.Owner = null, session: ?api.SessionId = null, window: ?api.WindowId = null, arrival: ?Arrival = null, nav: enum { none, back, forward } = .none, from: ?history.Stop = null, picked: bool, block: ?api.BlockId = null, revision: ?u64 = null, until_ns: u64 = 0, open: bool = false, left: bool = false };
 
 const Here = struct {
@@ -498,6 +509,9 @@ pub const Window = struct {
     keymap: keymap.Keymap,
     keyless: enum { no, typing, rested } = .no,
     queueing: bool = false,
+    scripts: std.ArrayList(Script) = .empty,
+    scripts_arena: std.heap.ArenaAllocator,
+    script_sent: struct { from_ns: u64 = 0, to_ns: u64 = 0, named: bool = false } = .{},
     follow: ?Follow = null,
     ahead: typeahead.Typeahead,
     closed_on: std.ArrayList(close.Closed) = .empty,
@@ -546,9 +560,8 @@ pub const Window = struct {
     passed: std.StaticBitSet(256) = .empty,
     passed_to: ?api.BlockId = null,
     presses: press.State = .{},
-    /// A sequence's earlier keys, for the press that ends it on its way to
-    /// the terminal: client.key carries them.
-    forward_prefix: ?[]const []const u8 = null,
+    forwarded: ?press.Forward = null,
+    lua_key: ?c.guint = null,
     /// Show Keys was clicked: the hint pill is a panel of the next keys,
     /// until the sequence ends.
     hints_open: bool = false,
@@ -655,6 +668,7 @@ pub const Window = struct {
             .app = app,
             .fwd = .{ .alloc = alloc },
             .ahead = .init(alloc),
+            .scripts_arena = .init(alloc),
             .choices = .{ .alloc = alloc },
             .prefs_save = prefs_save,
             .update = .{ .alloc = alloc, .version = build_options.version, .feed = update_mod.release_page },
@@ -972,14 +986,18 @@ pub const Window = struct {
         self.settleAudio();
         self.showFailures();
         self.readRaised();
-        if (self.store.dirty) {
-            self.store.dirty = false;
-            self.refresh();
-        }
+        self.runScripts();
+        self.showChanges();
         self.servePanes();
         self.serveUploads();
         self.serveDownloads();
         self.fwd.reap();
+    }
+
+    fn showChanges(self: *Window) void {
+        if (!self.store.dirty) return;
+        self.store.dirty = false;
+        self.refresh();
     }
 
     pub fn refresh(self: *Window) void {
@@ -1185,6 +1203,8 @@ pub const Window = struct {
         self.waits.deinit(self.alloc);
         self.ahead.deinit();
         self.closed_on.deinit(self.alloc);
+        self.scripts.deinit(self.alloc);
+        self.scripts_arena.deinit();
         self.dropReload();
         self.added.deinit(self.alloc);
         self.store.recorded = &.{};
@@ -1363,8 +1383,6 @@ pub const Window = struct {
         self.config_applies += 1;
     }
 
-    /// Reload Config: config.toml at once, then init.lua through the desk's
-    /// own server, which takes it only over its local socket.
     fn reloadConfig(self: *Window) void {
         self.reloadNow();
         self.problems_hash = 0;
@@ -1399,10 +1417,6 @@ pub const Window = struct {
         self.reload_answer = null;
     }
 
-    /// Reload Config's toast, once the own host's keymap is of the load it
-    /// answered: init.lua's problems, the load's and the keymap's
-    /// together, even ones dismissed; or "Config reloaded" when neither
-    /// file has any.
     fn settleReload(self: *Window) void {
         const text = self.reload_answer orelse return;
         const h = self.store.ownHost() orelse return;
@@ -1497,8 +1511,17 @@ pub const Window = struct {
     }
 
     fn restyle(self: *Window) void {
-        const chrome_theme = self.chrome();
-        self.style.apply(chrome_theme, style_mod.sidebarPixels(self.cfg.config.sidebar.text_size.px()), pane_paint.highlight(&self.theme, chrome_theme.chromePalette().accent, self.cfg.config.panes), self.animationMs());
+        const colors = self.chrome().chromePalette();
+        const panes = self.cfg.config.panes;
+        self.style.apply(.{
+            .palette = colors,
+            .terminal = self.theme.background,
+            .sidebar_px = style_mod.sidebarPixels(self.cfg.config.sidebar.text_size.px()),
+            .highlight = pane_paint.highlight(&self.theme, colors.accent, panes),
+            .inactive_content = panes.inactive_content_opacity,
+            .inactive_surface = panes.inactive_surface_opacity,
+            .motion_ms = self.animationMs(),
+        });
     }
 
     fn animationMs(self: *const Window) u32 {
@@ -1561,8 +1584,6 @@ pub const Window = struct {
         self.keepSetting(arena.allocator(), config.edit(arena.allocator(), self.cfg.source, path, value) catch return self.toasts.show(notice.saveFailed("Out of memory.")));
     }
 
-    /// A setting written as the person typed it, for the parser to judge: a
-    /// bad line is reported by the load, and the row shows the default again.
     /// Null puts it back at its default: its line taken out.
     pub fn commitText(self: *Window, comptime path: []const u8, text: ?[]const u8) void {
         var arena = std.heap.ArenaAllocator.init(self.alloc);
@@ -1804,7 +1825,6 @@ pub const Window = struct {
             .host_unreachable => |handle| {
                 if (id != 1) return;
                 if (self.store.host(handle)) |held| self.store.retry(held);
-                return;
             },
             .host_waiting => |handle| {
                 const h = self.store.host(handle) orelse return;
@@ -2034,7 +2054,7 @@ pub const Window = struct {
             f.find.show();
             self.settleCopy(f, term);
             settleAvailability(h, term);
-            settleNotice(f, h, &pane.stats, self.start.state);
+            settleNotice(f, h, self.start.state);
             self.settleSized(f, h);
             f.header.setTint(term.tint);
             term.refresh();
@@ -2074,14 +2094,14 @@ pub const Window = struct {
         return held.availability != null;
     }
 
-    fn settleNotice(f: anytype, h: *const store_mod.Host, st: anytype, start: hosts.Start) void {
+    fn settleNotice(f: anytype, h: *const store_mod.Host, start: hosts.Start) void {
         if (f.keyed) return;
         const pane = (f.term orelse return).pane;
         var words: plugins.Words = undefined;
         var fixed = std.heap.FixedBufferAllocator.init(&words);
-        const open = st.stream_open.load(.monotonic);
+        const open = pane.stats.stream_open.load(.monotonic);
         const down = if (h.isUp()) plugins.notice(fixed.allocator(), h, pane.session, pane.block) catch return else null;
-        const want = down orelse hosts.paneNotice(fixed.allocator(), h, addressOf(h), start, open, st.connects.load(.monotonic) > 0, st.stream_ended.load(.monotonic)) catch return;
+        const want = down orelse hosts.paneNotice(fixed.allocator(), h, addressOf(h), start, open, pane.stats.connects.load(.monotonic) > 0, pane.stats.stream_ended.load(.monotonic)) catch return;
         const shown = f.pill.marked("nom-pill-notice");
         const said = want orelse return if (shown) f.pill.hide();
         if (shown and f.pill.marked("nom-pill-restart") == (said.restart != null) and std.mem.eql(u8, f.pill.nameText() orelse "", said.name) and std.mem.eql(u8, f.pill.tipText() orelse "", said.tooltip orelse "")) return;
@@ -2437,12 +2457,9 @@ pub const Window = struct {
         const self: *Window = @ptrCast(@alignCast(ctx));
         const h = self.tabsHost() orelse return;
         // The press that ends a sequence carries the keys before it.
-        const prefix = if (event.action == .press and !keys.isModifier(event.key)) self.forward_prefix else null;
-        if (prefix != null) self.forward_prefix = null;
-        if (self.ahead.takesKey(self.typesAhead(), event, prefix) catch return) return self.settleFollow();
-        // While the host isn't up a key goes nowhere: it takes, sees and ends
-        // nothing, and none is held for the up, as rex's clients send nothing
-        // again. A press rings the bell, nom's refusal.
+        const forwarded = if (event.action != .release and !keys.isModifier(event.key)) self.forwarded else null;
+        if (forwarded != null) self.forwarded = null;
+        if (self.ahead.takesKey(self.typesAhead(), event, forwarded) catch return) return self.settleFollow();
         if (!h.isUp() or unavailable(h, w.pane)) {
             if (event.action == .press and !keys.isModifier(event.key)) c.gtk_widget_error_bell(w.area);
             return;
@@ -2457,15 +2474,16 @@ pub const Window = struct {
             self.typedIn(h, w.pane.block);
             w.pane.send(.clear_selection);
         }
-        self.sendKey(.{ .host = h.handle, .session = w.pane.session, .block = w.pane.block }, event, prefix);
+        self.sendKey(.{ .host = h.handle, .session = w.pane.session, .block = w.pane.block }, event, forwarded);
     }
 
-    pub fn sendKey(self: *Window, to: Target, event: keys.KeyEvent, prefix: ?[]const []const u8) void {
+    pub fn sendKey(self: *Window, to: Target, event: keys.KeyEvent, forwarded: ?press.Forward) void {
         const h = self.store.host(to.host) orelse return;
         if (event.action != .release and !keys.isModifier(event.key)) {
             self.store.typedIn(h, to.block);
             if (!event.composing) self.followLive(to.block);
         }
+        const prefix = if (forwarded) |f| if (f.prefix.len > 0) f.prefix else null else null;
         const payload = keys.clientKey(self.alloc, to.session, to.block, event, prefix) catch return;
         defer self.alloc.free(payload);
         if (event.action == .release) {
@@ -2473,7 +2491,7 @@ pub const Window = struct {
             return;
         }
         var label: [48]u8 = undefined;
-        _ = h.call("client.key", payload, .{ .key = .of(to.session, keymap.eventLabel(prefix, event, &label)) });
+        _ = h.call("client.key", payload, .{ .key = .of(to.session, keymap.eventLabel(prefix, event, &label), forwarded != null and forwarded.?.lua) });
     }
 
     fn followLive(self: *Window, b: api.BlockId) void {
@@ -3047,8 +3065,6 @@ pub const Window = struct {
         return self.window;
     }
 
-    /// Stop Server… and Restart Server…: the question first, then
-    /// server.stop on the connection nom has.
     pub fn askServer(self: *Window, over: *c.GtkWidget, restart: bool) void {
         const own = self.store.ownHost() orelse return;
         if (!own.isUp()) return;
@@ -3450,7 +3466,7 @@ pub const Window = struct {
         const self: *Window = @ptrCast(@alignCast(data));
         const old = watch.main.mark.label(.input, 0);
         defer watch.main.mark.back(old);
-        self.forward_prefix = null;
+        self.forwarded = null;
         if (self.swallowed) |key| if (key == keycode) return 1;
         if (keyval == c.GDK_KEY_Escape and self.tabs.cancelCarry()) {
             self.swallowed = keycode;
@@ -3463,7 +3479,10 @@ pub const Window = struct {
         const typed_in = self.paneWithKeys();
         if (keycode < self.passed.capacity() and self.passed.isSet(keycode)) {
             const picks_again = self.palette.open and (keyval == c.GDK_KEY_Return or keyval == c.GDK_KEY_KP_Enter);
-            if (self.keyless == .no and std.meta.eql(self.passed_to, typed_in) and !picks_again) return 0;
+            if (self.keyless == .no and std.meta.eql(self.passed_to, typed_in) and !picks_again) {
+                if (self.lua_key == keycode) self.forwarded = .{ .lua = true, .prefix = &.{} };
+                return 0;
+            }
             self.swallowed = keycode;
             return 1;
         }
@@ -3498,7 +3517,8 @@ pub const Window = struct {
                     self.swallowed = keycode;
                     return 1;
                 }
-                if (outcome == .forward) self.forward_prefix = outcome.forward.prefix;
+                if (outcome == .forward) self.forwarded = outcome.forward;
+                self.lua_key = if (outcome == .forward and outcome.forward.lua and outcome.forward.prefix.len == 0) keycode else null;
                 self.passOn(keycode, typed_in);
                 return 0;
             },
@@ -3603,8 +3623,7 @@ pub const Window = struct {
         f.keyed = false;
         f.pill.hide();
         const h = self.tabsHost() orelse return;
-        const term = f.term orelse return;
-        settleNotice(f, h, &term.pane.stats, self.start.state);
+        settleNotice(f, h, self.start.state);
     }
 
     fn showKeys(ctx: *anyopaque) void {
@@ -3655,8 +3674,6 @@ pub const Window = struct {
         if (r.theirs and actions.personal(action)) return;
         if (!r.remote and actions.reachesPane(action)) self.returnKeyboard();
         if (action == .navigate_back or action == .navigate_forward) return self.navigate(action == .navigate_back, !r.remote);
-        // Anything else the person does ends Back's run;
-        // opening the palette, where Back can be picked, doesn't.
         if (!r.remote and action != .palette_toggle) self.history.moved();
         defer self.syncHistory();
         if (!r.remote and actions.movesOn(action)) self.endFollow();
@@ -3768,7 +3785,7 @@ pub const Window = struct {
             .session_close => return self.closeAsking(.{ .host = h.handle, .session = s, .subject = .session }, row, r.remote),
             .session_collapse, .session_expand => return self.fold(.{ .session = .{ .host = h, .session = s, .to = action == .session_collapse } }),
             .session_collapse_others => return self.fold(.{ .others = .{ .host = h, .session = s } }),
-            .tab_new => return self.newTabIn(h, s, !r.remote),
+            .tab_new => return self.newTabIn(h, s, r.block, !r.remote),
             else => {},
         }
         const at = self.hereOn(r.on) orelse return;
@@ -3811,7 +3828,7 @@ pub const Window = struct {
                 return;
             },
             .new_floating => {
-                const from = if (at.win.focused_block_id) |b| h.factsOf(b) else null;
+                const from = if (r.block orelse at.win.focused_block_id) |b| h.factsOf(b) else null;
                 const owner = self.callWaiting(h, .follow, "session.new_layer", .{ .session_id = s, .window_id = at.w, .bounds = float_bounds, .layout = new_terminal.shell(h, self.cfg.config.terminal, new_terminal.startDir(from)), .focus = true }, .pane) orelse return;
                 return if (!r.remote and std.meta.eql(self.tabs.window, at.w)) self.followOn(h, owner, s, true, true);
             },
@@ -3953,19 +3970,16 @@ pub const Window = struct {
         const buf = &self.menu_items;
         switch (row.target) {
             .tab => |t| {
-                if (row.menu != .tab and row.menu != .item) return;
                 const h = self.store.host(t.host) orelse return;
                 const ctx_ = self.tabCtx(h, t.session, t.window, row.menu == .item) orelse return;
                 self.openMenu(anchor, .{ .host = t.host, .session = t.session, .window = t.window, .block = t.block, .row = key }, actions.tabMenu(buf, ctx_));
             },
             .session => |t| {
-                if (row.menu != .session) return;
                 const h = self.store.host(t.host) orelse return;
                 const i = h.sessionIndex(t.session) orelse return;
                 self.openMenu(anchor, .{ .host = t.host, .session = t.session, .row = key }, actions.sessionMenu(buf, i == 0, i + 1 == h.sessions.items.len, if (self.above()) .{ .microphone = self.audio.lines.anywhere(.microphone), .speaker = self.audio.lines.anywhere(.speaker) } else .{}));
             },
             .host => |handle| {
-                if (row.menu != .host) return;
                 const h = self.store.host(handle) orelse return;
                 self.openMenu(anchor, .{ .host = handle }, hosts.hostMenu(buf, h, .{ .microphone = self.audio.lines.item(h, .microphone), .speaker = self.audio.lines.item(h, .speaker) }));
             },
@@ -4101,17 +4115,15 @@ pub const Window = struct {
 
     fn rowAdd(self: *Window, key: rows.Key) void {
         switch ((rows.find(self.listed, key) orelse return).target) {
-            .session => |t| self.newTabIn(self.store.host(t.host) orelse return, t.session, true),
+            .session => |t| self.newTabIn(self.store.host(t.host) orelse return, t.session, null, true),
             else => {},
         }
     }
 
-    /// New Tab in a session, from a key or a heading, shown once rex makes
-    /// it: its shell starts where the session's shown tab's focused pane is.
-    fn newTabIn(self: *Window, h: *store_mod.Host, s: api.SessionId, picked: bool) void {
+    fn newTabIn(self: *Window, h: *store_mod.Host, s: api.SessionId, named: ?api.BlockId, picked: bool) void {
         if (!h.isUp()) return;
         const win = if (h.view(s)) |v| if (self.place.tab(v)) |w| v.window(w) else null else null;
-        const from = if (win) |held| held.focused_block_id else null;
+        const from = named orelse if (win) |held| held.focused_block_id else null;
         self.callFollow(h, "session.new_window", .{ .session_id = s, .layout = new_terminal.shell(h, self.cfg.config.terminal, new_terminal.startDir(if (from) |b| h.factsOf(b) else null)), .focus = true }, s, .tab_new, picked);
     }
 
@@ -4724,9 +4736,6 @@ pub const Window = struct {
         return .place_stays;
     }
 
-    /// A reply lost with its connection ends its wait as a cancel would,
-    /// telling the person nothing, since rex may have run the call;
-    /// an upload says its connection dropped, as it did.
     fn replyLost(self: *Window, o: store_mod.Outcome, w: Wait) void {
         switch (w) {
             .reload, .action, .follow, .owing, .transfer, .join, .preview, .restart, .lift => self.unwait(o.owner),
@@ -4784,7 +4793,7 @@ pub const Window = struct {
                         self.keyFailed(h, k, f.message);
                         continue;
                     },
-                    .act => |act| act,
+                    .act => |act| if (act == .paste and f.code != .too_large) .pane else act,
                 };
                 if (act == .server_stop) self.restarting = false;
                 if (act == .undo_close and f.code == .not_found) {
@@ -4809,8 +4818,6 @@ pub const Window = struct {
         self.toasts.show(notice.failed(arena.allocator(), session, title, message) catch return);
     }
 
-    /// A key bound to a Lua function failed: "Action failed",
-    /// naming the key.
     fn keyFailed(self: *Window, h: *store_mod.Host, k: store_mod.KeyCall, message: []const u8) void {
         const session = if (h.session(k.session)) |s| s.label else "";
         self.actionFailed(session, k.label(), message);
@@ -4903,9 +4910,9 @@ pub const Window = struct {
         const owner = ownerOf(h, e.session_id, e.block_id) orelse return;
         if (!owner.eql(me)) return;
         const copy = api.parseValue(struct { text: ?[]const u8 = null, id: u64 = 0, bytes: u64 = 0 }, a, e.payload) catch return;
+        self.endClipRead();
         if (copy.text) |t| return self.setClipboard(t);
         if (copy.bytes == 0 or copy.bytes > max_copy_bytes) return;
-        self.endClipRead();
         var method: [128]u8 = undefined;
         const reader = self.callWaiting(h, .clip_read, h.screenMethod(&method, "clipboard_read", e.session_id, e.block_id) orelse return, .{ .session_id = e.session_id, .block_id = e.block_id, .args = .{ .id = copy.id, .offset = 0, .max_bytes = page_bytes } }, null) orelse return;
         self.clip_read = .{ .to = .{ .host = h.handle, .session = e.session_id, .block = e.block_id }, .id = copy.id, .owner = reader };
@@ -5185,7 +5192,7 @@ pub const Window = struct {
             .files => |files| if (way == .drop) self.startDrop(h, to, files) else self.startUpload(h, to, files),
             .text => |text| {
                 defer self.alloc.free(text);
-                _ = h.callWith("block.event", .{ .session_id = to.session, .block_id = to.block, .event = .{ .type = "paste", .payload = .{ .text = text } } }, .{ .act = .pane });
+                _ = h.callWith("block.event", .{ .session_id = to.session, .block_id = to.block, .event = .{ .type = "paste", .payload = .{ .text = text } } }, .{ .act = .paste });
             },
             .refused => |r| self.refuseUpload(r),
             .nothing => c.gtk_widget_error_bell(self.window),
@@ -5646,10 +5653,7 @@ pub const Window = struct {
     /// shortcut is written first and kept only if the file is, then every
     /// host's keymap is asked for again with it.
     fn recorded(self: *Window, asked: Asking, spelled: []const u8) void {
-        const row = switch (asked) {
-            .record => |held| held,
-            else => return,
-        };
+        const row = asked.record;
         const before = self.shortcuts.entries;
         const change = self.shortcuts.record(row.target, if (spelled.len > 0) spelled else null) catch return self.toasts.show(notice.shortcutFailed("Out of memory."));
         switch (change) {
@@ -6431,14 +6435,12 @@ pub const Window = struct {
             _ = h.call("client.reply", prompts.refuse(fba.allocator(), id, "not_supported", "nom can't show this prompt") catch return, .none);
             return;
         };
-        const typing = self.keyless == .typing;
-        if (typing or self.boxOpen()) {
+        const shown = if (p.block_id) |b| self.shownHost() == h and (if (self.here()) |at| at.win.block(b) != null else false) else true;
+        if (prompts.turnedAway(.{ .shown = shown, .typing = self.keyless == .typing, .prompted = self.prompt != null, .boxed = self.boxOpen() }, h.link.api_revision)) |why| {
             defer p.destroy(self.alloc);
-            const why = if (typing) "the person may still be typing" else if (self.prompt != null) "another prompt is showing" else "the person has a box open";
-            _ = h.call("client.reply", prompts.refuse(fba.allocator(), p.call_id, "not_supported", why) catch return, .none);
+            _ = h.call("client.reply", prompts.refuse(fba.allocator(), p.call_id, why[0], why[1]) catch return, .none);
             return;
         }
-        // The server has given up by its due time: the prompt goes unanswered.
         self.prompt = .{ .host = h.handle, .gen = h.link.up_gen, .p = p, .due = if (p.timeout_ms > 0) self.clock() + p.timeout_ms else 0 };
         if (!self.claim.active) self.claim.next_activation = .prompt;
         self.promptTick();
@@ -6525,11 +6527,81 @@ pub const Window = struct {
     }
 
     fn performRequested(self: *Window, h: *store_mod.Host, payload: []const u8) void {
+        const p = api.parse(prompts.Perform, self.scripts_arena.allocator(), payload) catch return;
+        self.scripts.append(self.alloc, .{ .host = h.handle, .asked = .{ .perform = p } }) catch return;
+    }
+
+    fn runScripts(self: *Window) void {
+        while (self.scripts.items.len > 0) {
+            const script = &self.scripts.items[0];
+            const h = self.store.host(script.host);
+            const up = h != null and h.?.isUp();
+            const ready = if (up) self.scriptReady(script) else .yes;
+            if (ready == .waits) return;
+            const next = self.scripts.orderedRemove(0);
+            if (!up) continue;
+            if (self.scriptCalls(null) == .answered) self.script_sent = .{ .from_ns = self.store.now() };
+            switch (next.asked) {
+                .perform => |p| {
+                    self.answerPerform(h.?, p, ready == .stuck);
+                    if (p.block_id != null) self.script_sent.named = true;
+                },
+                .queued => |q| self.runQueued(h.?, q.act, q.boxed),
+            }
+            self.script_sent.to_ns = self.store.now();
+            if (next.reads() == .send_key and self.scripts.items.len > 0) {
+                const after = &self.scripts.items[0];
+                if (after.asked == .queued and after.asked.queued.follows) after.view = next.view;
+            }
+        }
+        _ = self.scripts_arena.reset(.free_all);
+    }
+
+    fn scriptReady(self: *Window, script: *Script) enum { yes, waits, stuck } {
+        if (script.view) |asked| {
+            if (self.shownHost()) |h| if (h.pending.contains(asked)) return .waits;
+        } else {
+            if (script.reads() == null) return .yes;
+            switch (self.scriptCalls(script)) {
+                .answered => {},
+                .asked => return .waits,
+                .behind_lua => return .stuck,
+            }
+        }
+        self.showChanges();
+        if (self.goesToSession()) return .waits;
+        if (script.view != null) return .yes;
+        const h = self.shownHost() orelse return .yes;
+        const s = self.place.session orelse return .yes;
+        script.view = h.callWith("session.view", .{ .session_id = s }, .{ .view = s }) orelse return .yes;
+        return .waits;
+    }
+
+    fn goesToSession(self: *const Window) bool {
+        const f = self.follow orelse return false;
+        const s = f.session orelse return false;
+        const h = self.store.host(f.host) orelse return false;
+        return !f.left and h.session(s) != null and !self.place.isShown(h.key, s);
+    }
+
+    fn scriptCalls(self: *const Window, next: ?*const Script) enum { answered, asked, behind_lua } {
+        const h = self.shownHost() orelse return .answered;
+        var asked = false;
+        var it = h.pending.valueIterator();
+        while (it.next()) |p| if (p.sent_ns >= self.script_sent.from_ns and p.sent_ns <= self.script_sent.to_ns and !std.mem.eql(u8, p.method.text(), "block.event")) {
+            if (p.counted or (next != null and next.?.asked == .queued)) {
+                asked = true;
+            } else if (actions.unsettles(p.method.text(), self.script_sent.named, if (next) |s| s.reads() else null)) return .behind_lua;
+        };
+        return if (asked) .asked else .answered;
+    }
+
+    fn answerPerform(self: *Window, h: *store_mod.Host, p: prompts.Perform, stuck: bool) void {
         var arena = std.heap.ArenaAllocator.init(self.alloc);
         defer arena.deinit();
         const a = arena.allocator();
-        const p = api.parse(prompts.Perform, a, payload) catch return;
-        const text = if (self.perform(h, p, a)) |why| prompts.refuse(a, p.call_id, why[0], why[1]) else prompts.reply(a, p.call_id, "null");
+        const refused: ?[2][]const u8 = if (stuck) .{ "refused", "the action before it waits for a running init.lua function to end; a rex.action can queue both with rex.client.queue" } else self.perform(h, p, a);
+        const text = if (refused) |why| prompts.refuse(a, p.call_id, why[0], why[1]) else prompts.reply(a, p.call_id, "null");
         _ = h.call("client.reply", text catch return, .none);
     }
 
@@ -6615,16 +6687,20 @@ pub const Window = struct {
     }
 
     pub fn queued(self: *Window, h: *store_mod.Host, text: []const u8) void {
-        self.queueing = self.keyless != .no or self.boxOpen();
+        const boxed = self.keyless != .no or self.boxOpen();
+        const a = self.scripts_arena.allocator();
+        for (prompts.queue(a, text), 0..) |act, i| self.scripts.append(self.alloc, .{ .host = h.handle, .asked = .{ .queued = .{ .act = act, .boxed = boxed, .follows = i > 0 } } }) catch return;
+        self.runScripts();
+    }
+
+    fn runQueued(self: *Window, h: *store_mod.Host, act: prompts.Queued, boxed: bool) void {
+        var r = prompts.resolve(act.name, act.args) orelse return;
+        if (boxed and prompts.refusal(r, true) != null) return;
+        self.queueing = boxed;
         defer self.queueing = false;
-        var arena = std.heap.ArenaAllocator.init(self.alloc);
-        defer arena.deinit();
-        for (prompts.queuedRuns(arena.allocator(), text)) |r| {
-            var quiet = r;
-            quiet.remote = self.queueing;
-            quiet.theirs = h != self.store.ownHost();
-            if (!self.queueing or prompts.refusal(r, true) == null) self.run(quiet);
-        }
+        r.remote = boxed;
+        r.theirs = h != self.store.ownHost();
+        self.run(r);
     }
 
     /// Holds the shown host's keymap; a new keymap, or another host shown,

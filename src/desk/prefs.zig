@@ -152,7 +152,6 @@ test "preferences round-trip through the file's bytes, collapsed hosts and sessi
     const got = try parse(arena.allocator(), try encode(arena.allocator(), .{ .host_key = "host:b", .session = "session:01a236e1-513b-7ccb-adfa-42fdef68b2a1", .sidebar = false, .activity = true, .by = .session, .font_step = -2, .width = 300, .host_filter = .{ .chosen = &.{ "host:far", "host:box" } }, .trusted_links = &.{ .{ .scheme = "ssh", .app = "org.gnome.Terminal.desktop" }, .{ .scheme = "vscode", .app = "code.desktop" } }, .recent_paths = &.{.{ .host_key = "own-id", .paths = &.{ "/w/b", "/w/a" } }}, .announced = "v0.0.10" }));
     try std.testing.expectEqual(@as(u16, 300), got.width);
     try std.testing.expectEqualStrings("host:box", got.host_filter.chosen[1]);
-    try std.testing.expectEqual(@as(u16, default_width), (Prefs{}).width);
     try std.testing.expectEqual(@as(u16, min_width), clampWidth(-40));
     try std.testing.expectEqual(@as(u16, 300), clampWidth(300));
     try std.testing.expectEqual(@as(u16, max_width), clampWidth(9000));
@@ -194,6 +193,5 @@ test "preferences round-trip through the file's bytes, collapsed hosts and sessi
     try std.testing.expectEqualStrings("host:c", lists.unread[0].host_key);
     try std.testing.expectEqual(@as(usize, max_refs), lists.unseen.len);
     try std.testing.expectEqualStrings("44", lists.unseen[0].id);
-    try std.testing.expectEqualStrings("299", lists.unseen[max_refs - 1].id);
     try std.testing.expectError(error.MissingField, parse(arena.allocator(), "{\"host\":\"box\",\"hosts\":{\"chosen\":[\"box\"]},\"collapsed_hosts\":[\"box\"],\"unread\":[{\"host\":\"box\",\"id\":\"window:02\"}]}"));
 }

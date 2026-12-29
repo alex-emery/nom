@@ -207,7 +207,6 @@ pub const Palette = struct {
         c.gtk_widget_add_controller(self.head, focus);
         fitHeight(self.scroller, 360);
         c.gtk_widget_set_can_focus(self.list, 0);
-        c.gtk_list_box_set_header_func(@ptrCast(self.list), &header, self, null);
         g.connect(self.list, "row-activated", &onRowActivated, self);
         c.gtk_scrolled_window_set_child(@ptrCast(self.scroller), self.list);
         c.gtk_box_append(@ptrCast(self.root), self.scroller);
@@ -408,6 +407,7 @@ pub const Palette = struct {
     fn filter(self: *Palette) void {
         self.empty();
         const query = g.editableText(self.entry);
+        c.gtk_list_box_set_header_func(@ptrCast(self.list), if (self.opts.root and query.len == 0) null else &header, self, null);
         var buf: [600]u8 = undefined;
         if (self.opts.record) return c.gtk_widget_set_visible(self.footer, 0);
         if (self.asks_text) {
@@ -543,7 +543,7 @@ pub const Palette = struct {
     fn header(row: ?*c.GtkListBoxRow, before: ?*c.GtkListBoxRow, data: ?*anyopaque) callconv(.c) void {
         const self: *Palette = @ptrCast(@alignCast(data));
         const i: usize = @intCast(c.gtk_list_box_row_get_index(row));
-        if ((self.opts.segments.len > 0 or self.opts.headed) and i < self.shown.len) {
+        if ((self.opts.segments.len > 0 or self.opts.headed or self.opts.root) and i < self.shown.len) {
             const a = self.arena.allocator();
             const it = self.items[self.shown[i]];
             const was: ?Item = if (before != null) self.items[self.shown[i - 1]] else null;
@@ -578,13 +578,7 @@ pub const Palette = struct {
             if (new_sub) c.gtk_box_append(@ptrCast(box), label(a, it.sub));
             return c.gtk_list_box_row_set_header(row, box);
         }
-        if (!self.opts.root or i >= self.shown.len) return c.gtk_list_box_row_set_header(row, null);
-        const group = self.items[self.shown[i]].group;
-        if (before != null and self.items[self.shown[i - 1]].group == group) return c.gtk_list_box_row_set_header(row, null);
-        const words = [_][]const u8{ "Tabs", "Sessions", "Commands" };
-        const l = label(self.arena.allocator(), words[@backingInt(group)]);
-        c.gtk_widget_add_css_class(l, "nom-palette-heading");
-        c.gtk_list_box_row_set_header(row, l);
+        c.gtk_list_box_row_set_header(row, null);
     }
 
     fn select(self: *Palette, index: usize) void {

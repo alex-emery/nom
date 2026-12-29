@@ -178,9 +178,9 @@ pub const Header = struct {
             self.tint_css = p;
             break :made p;
         };
-        var buf: [160]u8 = undefined;
+        var buf: [192]u8 = undefined;
         const name = std.mem.sliceTo(&self.name, 0);
-        const text = if (tint) |bg| std.fmt.bufPrintSentinel(&buf, "#{s} {{ background: #{x:0>6}; }} #{s} image, #{s} label {{ color: #{x:0>6}; }}", .{ name, bg, name, name, @as(u24, if (theme.luma(bg) > 150) 0 else 0xffffff) }, 0) catch unreachable else "";
+        const text = if (tint) |bg| std.fmt.bufPrintSentinel(&buf, "#{s} {{ background-image: image(#{x:0>6}); background-origin: border-box; }} #{s} image, #{s} label {{ color: #{x:0>6}; }}", .{ name, bg, name, name, @as(u24, if (theme.luma(bg) > 150) 0 else 0xffffff) }, 0) catch unreachable else "";
         c.gtk_css_provider_load_from_string(css, text.ptr);
     }
 

@@ -345,7 +345,7 @@ pub fn awaitIn(h: *host.Host, wake: [2]std.posix.fd_t, wanted: std.meta.Tag(host
     return error.TestNeverCame;
 }
 
-pub const welcome_text = "{\"type\":\"welcome\",\"protocol\":\"rex.control.v1\",\"api_revision\":64,\"limits\":{\"max_message_bytes\":1048576},\"client\":{\"id\":\"client:x\",\"reconnect_token\":\"kept\"}}";
+pub const welcome_text = "{\"type\":\"welcome\",\"protocol\":\"rex.control.v1\",\"api_revision\":75,\"limits\":{\"max_message_bytes\":16777216},\"client\":{\"id\":\"client:x\",\"reconnect_token\":\"kept\"}}";
 
 pub fn bringUp(arena: std.mem.Allocator, server: *std.Io.net.Server, h: *host.Host, wake: [2]std.posix.fd_t) !std.Io.net.Stream {
     const link = try server.accept(os.io());
@@ -364,10 +364,8 @@ pub fn hearHello(arena: std.mem.Allocator, fd: std.posix.fd_t) ![]const u8 {
     var heard: std.ArrayList(u8) = .empty;
     var upgraded = false;
     while (true) {
-        if (!test_log.readyWithin(fd, 5000)) return error.TestNeverHello;
         var buf: [4096]u8 = undefined;
-        const n = try os.read(fd, &buf);
-        if (n == 0) return error.EndOfStream;
+        const n = try readSome(fd, &buf);
         try heard.appendSlice(arena, buf[0..n]);
         const head = "Sec-WebSocket-Key: ";
         const at = (std.mem.indexOf(u8, heard.items, head) orelse continue) + head.len;

@@ -70,7 +70,6 @@ pub fn freeFiles(a: std.mem.Allocator, files: []File) void {
     a.free(files);
 }
 
-/// A data reference: prefix and a new lower-case v4 UUID.
 pub fn newRef(comptime prefix: []const u8) [prefix.len + 36]u8 {
     var out: [prefix.len + 36]u8 = undefined;
     @memcpy(out[0..prefix.len], prefix);

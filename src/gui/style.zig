@@ -1,4 +1,4 @@
-//! The chrome's look: CSS from the theme's chrome palette, the sidebar's text size, the active pane highlight's colour and the length of nom's fades, the classes a box or the hover card fades in by, and nom's icons.
+//! The chrome's look: CSS from the theme's chrome palette, the sidebar's text size, the active pane highlight's colour, an inactive pane's two opacities and the length of nom's fades, the classes a box or the hover card fades in by, and nom's icons.
 const std = @import("std");
 const g = @import("gobject.zig");
 const c = g.c;
@@ -8,8 +8,18 @@ const nom_icons = @import("nom_icons.zig");
 const pane_paint = @import("../desk/pane_paint.zig");
 
 pub const Style = struct {
+    pub const Look = struct {
+        palette: theme.ChromePalette,
+        terminal: u24,
+        sidebar_px: u8,
+        highlight: pane_paint.Highlight,
+        inactive_content: u8,
+        inactive_surface: u8,
+        motion_ms: u32,
+    };
+
     provider: *c.GtkCssProvider,
-    last: ?struct { palette: theme.ChromePalette, sidebar_px: u8, highlight: pane_paint.Highlight, motion_ms: u32 } = null,
+    last: ?Look = null,
 
     pub fn init(window: *c.GtkWidget) Style {
         const display = c.gtk_widget_get_display(window).?;
@@ -20,13 +30,12 @@ pub const Style = struct {
         return .{ .provider = provider };
     }
 
-    pub fn apply(self: *Style, t: theme.Theme, sidebar_px: u8, highlight: pane_paint.Highlight, motion_ms: u32) void {
-        const palette = t.chromePalette();
-        if (self.last) |last| if (last.sidebar_px == sidebar_px and last.motion_ms == motion_ms and std.meta.eql(last.palette, palette) and std.meta.eql(last.highlight, highlight)) return;
-        const text = css(std.heap.c_allocator, palette, sidebar_px, highlight, motion_ms) catch return;
+    pub fn apply(self: *Style, look: Look) void {
+        if (std.meta.eql(self.last, look)) return;
+        const text = css(std.heap.c_allocator, look) catch return;
         defer std.heap.c_allocator.free(text);
         c.gtk_css_provider_load_from_string(self.provider, text.ptr);
-        self.last = .{ .palette = palette, .sidebar_px = sidebar_px, .highlight = highlight, .motion_ms = motion_ms };
+        self.last = look;
     }
 };
 
@@ -54,8 +63,13 @@ pub fn sidebarPixels(setting: u8) u8 {
 
 const ease_out = "cubic-bezier(0.215, 0.61, 0.355, 1)";
 
-fn css(a: std.mem.Allocator, palette: theme.ChromePalette, sidebar_px: u8, highlight: pane_paint.Highlight, motion_ms: u32) ![:0]u8 {
-    const look = try std.fmt.allocPrint(a,
+fn fraction(percent: u8) f32 {
+    return @as(f32, @floatFromInt(percent)) / 100;
+}
+
+fn css(a: std.mem.Allocator, look: Style.Look) ![:0]u8 {
+    const palette = look.palette;
+    const rules = try std.fmt.allocPrint(a,
         \\window.nom {{
         \\  background-color: #{[sidebar]x:0>6};
         \\  color: #{[text]x:0>6};
@@ -67,7 +81,6 @@ fn css(a: std.mem.Allocator, palette: theme.ChromePalette, sidebar_px: u8, highl
         \\window.nom .nom-pane {{
         \\  border: 1px solid mix(#{[border]x:0>6}, #{[text]x:0>6}, 0.06);
         \\  border-radius: 8px;
-        \\  background-color: #{[window]x:0>6};
         \\}}
         \\window.nom .nom-palette {{
         \\  background-color: #{[panel]x:0>6};
@@ -98,16 +111,11 @@ fn css(a: std.mem.Allocator, palette: theme.ChromePalette, sidebar_px: u8, highl
         \\window.nom .nom-handle-line {{ background-color: #{[border]x:0>6}; opacity: 0; }}
         \\window.nom .nom-compact .nom-handle-line {{ opacity: 1; }}
         \\window.nom .nom-compact .nom-pane:not(.nom-floating) {{ border-color: transparent; border-radius: 0; }}
-        \\window.nom .nom-compact .nom-pane:not(.nom-floating) .nom-pane-title,
-        \\window.nom .nom-compact .nom-pane:not(.nom-floating) .nom-pane-titlebar {{ border-radius: 0; }}
+        \\window.nom .nom-compact .nom-pane:not(.nom-floating) .nom-pane-title {{ border-radius: 0; }}
         \\window.nom .nom-pane-screen:drop(active) {{ outline: 2px solid #{[focus]x:0>6}; outline-offset: -2px; border-radius: 0 0 7px 7px; }}
         \\window.nom .nom-compact .nom-pane:not(.nom-floating) .nom-pane-screen:drop(active) {{ border-radius: 0; }}
         \\window.nom .nom-highlight .nom-pane.nom-pane-focused {{ border-color: alpha(#{[highlight]x:0>6}, {[highlight_on]d:.2}); }}
         \\window.nom:backdrop .nom-highlight .nom-pane.nom-pane-focused {{ border-color: alpha(#{[highlight]x:0>6}, {[highlight_off]d:.2}); }}
-        \\window.nom .nom-fade-content .nom-pane:not(.nom-pane-focused) .nom-pane-body,
-        \\window.nom:backdrop .nom-fade-window.nom-fade-content .nom-pane-body {{ opacity: 0.7; }}
-        \\window.nom .nom-fade-surface .nom-pane:not(.nom-pane-focused) .nom-pane-title > box,
-        \\window.nom:backdrop .nom-fade-window.nom-fade-surface .nom-pane-title > box {{ opacity: 0.6; }}
         \\window.nom .nom-pane-buttons {{ margin-right: 8px; opacity: 0; }}
         \\window.nom .nom-pane-titlebar:hover .nom-pane-buttons {{ opacity: 1; }}
         \\window.nom .nom-pane-handle {{ opacity: 0; color: #{[muted]x:0>6}; }}
@@ -141,7 +149,6 @@ fn css(a: std.mem.Allocator, palette: theme.ChromePalette, sidebar_px: u8, highl
         \\}}
         \\window.nom .nom-pane-titlebar {{
         \\  background-color: #{[window]x:0>6};
-        \\  border-radius: 7px 7px 0 0;
         \\}}
         \\window.nom .nom-bar.nom-header-over,
         \\window.nom .nom-pane-titlebar.nom-header-over {{ border-bottom: 3px solid alpha(black, 0.055); }}
@@ -615,17 +622,37 @@ fn css(a: std.mem.Allocator, palette: theme.ChromePalette, sidebar_px: u8, highl
         .warning = palette.warning,
         .hint_surface = palette.hint_surface,
         .hint_border = palette.hint_border,
-        .sidebar_px = sidebar_px,
+        .sidebar_px = look.sidebar_px,
         .beat_ms = marquee.beat_ms,
-        .highlight = highlight.rgb,
-        .highlight_on = @as(f32, @floatFromInt(highlight.percent)) / 100,
-        .highlight_off = @as(f32, @floatFromInt(pane_paint.backdrop(highlight))) / 100,
+        .highlight = look.highlight.rgb,
+        .highlight_on = fraction(look.highlight.percent),
+        .highlight_off = fraction(pane_paint.backdrop(look.highlight)),
     });
-    defer a.free(look);
+    defer a.free(rules);
     return std.fmt.allocPrintSentinel(a,
-        \\{[look]s}
+        \\window.nom .nom-pane {{ background-color: #{[terminal]x:0>6}; }}
+        \\window.nom .nom-pane.nom-pane-label {{ background-color: #{[window]x:0>6}; }}
+        \\window.nom .nom-pane:not(.nom-floating) {{ background-clip: {[ground_clip]s}; }}
+        \\window.nom .nom-pane:not(.nom-pane-focused),
+        \\window.nom:backdrop .nom-fade-window .nom-pane {{
+        \\  border-color: mix(#{[sidebar]x:0>6}, mix(#{[border]x:0>6}, #{[text]x:0>6}, 0.06), {[inactive_surface]d:.2});
+        \\  background-color: mix(#{[sidebar]x:0>6}, #{[terminal]x:0>6}, {[inactive_surface]d:.2});
+        \\}}
+        \\window.nom .nom-pane.nom-pane-label:not(.nom-pane-focused),
+        \\window.nom:backdrop .nom-fade-window .nom-pane.nom-pane-label,
+        \\window.nom .nom-pane:not(.nom-pane-focused) .nom-pane-titlebar,
+        \\window.nom:backdrop .nom-fade-window .nom-pane-titlebar {{ background-color: mix(#{[sidebar]x:0>6}, #{[window]x:0>6}, {[inactive_surface]d:.2}); }}
+        \\window.nom .nom-pane:not(.nom-pane-focused) .nom-pane-header-rule,
+        \\window.nom:backdrop .nom-fade-window .nom-pane-header-rule {{ opacity: {[inactive_surface]d:.2}; }}
+        \\window.nom .nom-pane:not(.nom-pane-focused) .nom-pane-body,
+        \\window.nom .nom-pane:not(.nom-pane-focused) .nom-pane-title > box,
+        \\window.nom:backdrop .nom-fade-window .nom-pane-body,
+        \\window.nom:backdrop .nom-fade-window .nom-pane-title > box {{ opacity: {[inactive_content]d:.2}; }}
+        \\{[rules]s}
         \\window.nom popover contents button {{ transition: background-color {[motion_ms]d}ms ease-out, box-shadow {[motion_ms]d}ms ease-out; }}
-        \\window.nom .nom-pane {{ transition: border-color {[motion_ms]d}ms {[ease_out]s}; }}
+        \\window.nom .nom-pane {{ transition: border-color {[motion_ms]d}ms {[ease_out]s}, background-color {[motion_ms]d}ms {[ease_out]s}; }}
+        \\window.nom .nom-pane-titlebar {{ transition: background-color {[motion_ms]d}ms {[ease_out]s}; }}
+        \\window.nom .nom-pane-header-rule,
         \\window.nom .nom-pane-body,
         \\window.nom .nom-pane-title > box {{ transition: opacity {[motion_ms]d}ms {[ease_out]s}; }}
         \\window.nom .nom-pane-buttons,
@@ -637,10 +664,18 @@ fn css(a: std.mem.Allocator, palette: theme.ChromePalette, sidebar_px: u8, highl
         \\window.nom box.nom-reappear,
         \\window.nom popover.nom-reappear > contents {{ animation: {[reappear]s} {[motion_ms]d}ms {[ease_out]s}; }}
     , .{
-        .look = look,
-        .motion_ms = motion_ms,
+        .sidebar = palette.sidebar,
+        .border = palette.border,
+        .text = palette.text,
+        .window = palette.window,
+        .terminal = look.terminal,
+        .ground_clip = @as([]const u8, if (look.terminal == palette.window) "border-box" else "padding-box"),
+        .inactive_content = fraction(look.inactive_content),
+        .inactive_surface = fraction(look.inactive_surface),
+        .rules = rules,
+        .motion_ms = look.motion_ms,
         .ease_out = ease_out,
-        .appear = @as([]const u8, if (motion_ms > 0) "nom-appear" else "none"),
-        .reappear = @as([]const u8, if (motion_ms > 0) "nom-reappear" else "none"),
+        .appear = @as([]const u8, if (look.motion_ms > 0) "nom-appear" else "none"),
+        .reappear = @as([]const u8, if (look.motion_ms > 0) "nom-reappear" else "none"),
     }, 0);
 }

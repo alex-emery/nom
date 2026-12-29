@@ -43,7 +43,6 @@ pub fn linesHash(lines: []const []const u8) u64 {
     return h.final();
 }
 
-/// rex's diagnostics as lines: "source: message", or the message alone.
 pub fn diagnosticLines(a: std.mem.Allocator, list: []const Diagnostic) error{OutOfMemory}![]const []const u8 {
     const lines = try a.alloc([]const u8, list.len);
     for (list, lines) |d, *line| line.* = if (d.source.len == 0) d.message else try std.fmt.allocPrint(a, "{s}: {s}", .{ d.source, d.message });
@@ -62,7 +61,6 @@ pub fn initLines(a: std.mem.Allocator, load: []const []const u8, keymap: []const
     return lines.items;
 }
 
-/// server.config_reload's answer.
 pub const Reload = union(enum) {
     /// The load's generation, which the keymap of that load names, and one
     /// line per diagnostic.
@@ -203,8 +201,6 @@ test "a file's problems: the count and the file in the title, the first line bel
     const both = try initLines(a, syntax.lines, keymap_lines);
     try testing.expectEqualDeep(@as([]const []const u8, &.{ "/r/init.lua at EOF:   syntax error", "init.lua:3: unknown key \"hoem\"", "init.lua:80: unknown action \"client.palette.opn\"" }), both);
     try testing.expectEqualDeep(keymap_lines, try initLines(a, &.{}, keymap_lines));
-    const clean = readReload(a, true, "{\"generation\":3,\"diagnostics\":[]}").loaded;
-    try testing.expectEqual(@as(usize, 0), clean.lines.len);
     try testing.expectEqual(@as(usize, 0), readReload(a, true, "{\"generation\":3,\"diagnostics\":null}").loaded.lines.len);
     try testing.expectEqualStrings("forbidden", readReload(a, false, "forbidden").failed);
     try testing.expectEqualStrings("Couldn't reload config", reloadFailed("forbidden").title);

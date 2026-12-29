@@ -29,6 +29,10 @@ the next.
   The two `gstreamer1.0-plugins` packages are only needed for sound.
 - A rex server that speaks rex's API revision 27 or later, on this machine or
   on a host you can reach.
+- A monospaced font for the terminal. Icon and emoji fonts are optional:
+  nom-gui carries Symbols Nerd Font, Noto Color Emoji and Noto Emoji
+  ([src/gui/fonts](src/gui/fonts/README.md)), and a fallback font you choose
+  comes before them.
 - `rex` on your PATH, for Forward Port….
 
 ## Install
