@@ -176,8 +176,8 @@ fn pointsAt(win: *Window) c.GdkRectangle {
 fn expectAskedOver(win: *Window, block: api.BlockId) !void {
     const frame = try test_rig.boundsIn(win.tabs.frames.get(block).?.root, win.popovers.parent);
     const points = pointsAt(win);
-    try testing.expectEqual(@as(c_int, @intFromFloat(frame.origin.x + frame.size.width * 0.5)), points.x);
-    try testing.expectEqual(@as(c_int, @intFromFloat(frame.origin.y + frame.size.height * 0.3)), points.y);
+    try testing.expectApproxEqAbs(frame.origin.x + frame.size.width * 0.5, @as(f32, @floatFromInt(points.x)), 1);
+    try testing.expectApproxEqAbs(frame.origin.y + frame.size.height * 0.3, @as(f32, @floatFromInt(points.y)), 1);
 }
 
 test "the close x on a hovered tab row closes a tab with no program status at once, which Undo Close brings back, and asks beside the row for a blocked one: Escape keeps it, → shows it, Enter closes it, and the row is never activated, nor by the session heading's ⊕ and chevron, which open a tab in the session and fold its tabs; Close Session asks beside its heading, Close Other Tabs beside the shown tab's row, and a close another client performs never asks; Close Other Tabs and Close Other Panes keep the shown tab and the focused pane, and Close from another client naming an unfocused pane closes that pane; Close Tab on a tab whose row is scrolled out of view asks over its pane" {
@@ -715,7 +715,7 @@ fn shownTabLaid(win: *Window) bool {
     return test_rig.laid(test_rig.shownTabRow(win) orelse return false);
 }
 
-fn openRowMenu(rig: *Rig, pointer: test_pointer.Pointer, key: rows.Key) !void {
+pub fn openRowMenu(rig: *Rig, pointer: test_pointer.Pointer, key: rows.Key) !void {
     const win = rig.win.?;
     const cell = test_rig.cellOf(win, key) orelse return error.TestNoRow;
     try test_pointer.spinUntil(win, shownTabLaid);
@@ -724,6 +724,15 @@ fn openRowMenu(rig: *Rig, pointer: test_pointer.Pointer, key: rows.Key) !void {
     try pointer.rightClick(cell.row);
     try rig.until(.{ .popover = .{ .win = win, .kind = .menu, .open = true } });
     try test_rig.expectIconsShown(win);
+}
+
+/// The open menu's top left corner is where `Pointer.rightClick` pressed.
+fn expectMenuAtPress(win: *Window, on: *c.GtkWidget) !void {
+    try test_rig.framesPainted(win.window);
+    const pressed = try test_pointer.pointInWindow(win.window, on, @floatFromInt(@divFloor(c.gtk_widget_get_width(on), 2)), @floatFromInt(@divFloor(c.gtk_widget_get_height(on), 2)));
+    const corner = (try test_rig.placedAt(win, win.popovers.menu)).origin;
+    try testing.expectApproxEqAbs(@as(f32, @floatCast(pressed[0])), corner.x, 1);
+    try testing.expectApproxEqAbs(@as(f32, @floatCast(pressed[1])), corner.y, 1.5);
 }
 
 pub const above = "[sidebar]\nlayout = \"above\"\n";
@@ -746,6 +755,7 @@ pub fn openSessionMenu(rig: *Rig, pointer: test_pointer.Pointer) !void {
     try test_pointer.spinUntil(win.bar.session, test_rig.laid);
     try pointer.rightClick(win.bar.session);
     try rig.until(.{ .popover = .{ .win = win, .kind = .menu, .open = true } });
+    try expectMenuAtPress(win, win.bar.session);
     try test_rig.expectIconsShown(win);
 }
 
@@ -877,6 +887,7 @@ test "a tab row's menu stays while another client splits the shown pane and give
     try test_pointer.spinUntil(SessionOrder{ .rig = rig, .want = &.{ b1.session, a1.session } }, SessionOrder.reached);
 
     try openRowMenu(rig, pointer, tabKey(a1.tab));
+    try expectMenuAtPress(win, test_rig.cellOf(win, tabKey(a1.tab)).?.row);
     try testing.expect(c.gtk_widget_get_sensitive(test_rig.find(win.popovers.menu, .{ .item = "Move Tab Up" }) orelse return error.TestNoItem) == 0);
     try testing.expect(c.gtk_widget_get_sensitive(test_rig.find(win.popovers.menu, .{ .item = "Move Tab Down" }) orelse return error.TestNoItem) != 0);
     const beside = try Rig.openClient(try test_rig.env("NOM_GUI_TEST_REX"));
@@ -890,6 +901,7 @@ test "a tab row's menu stays while another client splits the shown pane and give
     try rig.until(.{ .drawn_has = .{ .term = rig.findPane(split.session, split.block, false).?, .needle = "zq" } });
     try pointer.rightClick(win.tabs.frames.get(split.block).?.header.root);
     try rig.until(.{ .popover = .{ .win = win, .kind = .menu, .open = true } });
+    try expectMenuAtPress(win, win.tabs.frames.get(split.block).?.header.root);
     const reset_from = rig.store.now();
     try pressItem(rig, pointer, "Reset Terminal");
     try rig.until(.{ .popover = .{ .win = win, .kind = .menu, .open = false } });
@@ -941,11 +953,8 @@ test "a tab row's menu stays while another client splits the shown pane and give
     try pointer.moveOff();
     try rig.apply(above);
     try openRowMenu(rig, pointer, tabKey(a1.tab));
+    try expectMenuAtPress(win, test_rig.cellOf(win, tabKey(a1.tab)).?.row);
     try testing.expect(c.gtk_widget_get_sensitive(test_rig.find(win.popovers.menu, .{ .item = "Move Tab Left" }) orelse return error.TestNoItem) == 0);
-    const menu_at = try test_rig.placedAt(win, win.popovers.menu);
-    const under = try test_rig.boundsIn(test_rig.cellOf(win, tabKey(a1.tab)).?.row, win.window);
-    try testing.expectApproxEqAbs(under.origin.x, menu_at.origin.x, 1);
-    try testing.expect(menu_at.origin.y >= under.origin.y + under.size.height - 1);
     try capture(win, "tab-above-menu.png");
     try pressItem(rig, pointer, "Move Tab Right");
     try test_pointer.spinUntil(TabOrder{ .rig = rig, .session = a1.session, .want = &.{ a2.tab, a1.tab, a3.tab } }, TabOrder.reached);

@@ -418,10 +418,10 @@ pub const Host = struct {
         self.line.thread.poke();
     }
 
-    pub fn answer(self: *Host, serial: u32, text: ?[]const u8) void {
+    pub fn answer(self: *Host, serial: u32, text: ?[]const u8, late: bool) void {
         const queues = self.line.shared.lock();
         const waits = queues.asked == serial;
-        if (waits) queues.answer.put(text);
+        if (waits) queues.answer.put(text, late);
         self.line.shared.unlock();
         if (waits) self.line.thread.poke();
     }
@@ -477,9 +477,9 @@ const Answer = struct {
     text: [ssh_tunnel.max_answer_bytes]u8 = undefined,
     len: usize = 0,
 
-    fn put(self: *Answer, text: ?[]const u8) void {
+    fn put(self: *Answer, text: ?[]const u8, late: bool) void {
         self.wipe();
-        self.given = if (text == null) .cancelled else .answered;
+        self.given = if (text == null) .cancelled else if (late) .answered_late else .answered;
         const said = text orelse return;
         self.len = said.len;
         @memcpy(self.text[0..said.len], said);
@@ -507,6 +507,7 @@ const Line = struct {
     retries: std.atomic.Value(u32) = .init(0),
     retries_taken: u32 = 0,
     questions: u32 = 0,
+    expired: ?u64 = null,
     /// Set by pingNow, cleared when serve starts: the link serving pings at once.
     ping_now: std.atomic.Value(bool) = .init(false),
     /// Set by pause, cleared by resumeLink: the thread dials nothing.
@@ -583,6 +584,7 @@ const Line = struct {
             if (self.paused.load(.acquire)) {
                 self.rest();
                 self.waiting = @splat(null);
+                self.expired = null;
                 backoff = .{ .waits_ms = self.waits_ms };
                 down_since = null;
                 continue;
@@ -680,12 +682,13 @@ const Line = struct {
     }
 
     fn openTunnel(self: *Line, address: []const u8, backoff: *Backoff, failed_at: ?i64) !ssh_tunnel.Tunnel {
-        var opening: ssh_tunnel.Attempt = .{ .until_ms = os.now() + before(failed_at, ssh_open_ms) };
+        var opening: ssh_tunnel.Attempt = .{ .until_ms = os.now() + before(failed_at, ssh_open_ms), .expired = self.expired };
         defer {
             if (opening.login_waits) self.login(null);
             if (opening.question != null) self.question(null);
             opening.close(os.now());
             backoff.hold(opening.held_ms);
+            self.expired = opening.expired;
         }
         return ssh_tunnel.open(self.alloc, address, &self.thread, &opening, self);
     }
@@ -708,7 +711,7 @@ const Line = struct {
         if (given == .cancelled) return .cancelled;
         try std.json.Stringify.value(.{ .type = "answer", .id = id, .text = queues.answer.text[0..queues.answer.len] }, .{}, out);
         try out.writeByte('\n');
-        return .answered;
+        return given;
     }
 
     pub fn login(self: *Line, heard: ?ssh_tunnel.Login) void {
@@ -890,7 +893,8 @@ const SystemClock = struct {
     }
 };
 
-var system_clock: SystemClock = .{};
+var clock_state: SystemClock = .{};
+pub const system_clock: wsc.Clock = .init(&clock_state, SystemClock.mono);
 
 pub fn dialWs(a: std.mem.Allocator, t: endpoint.Try, conn: *wsc.Connection, random: std.Random, path: []const u8, subprotocol: []const u8, thread: *const Thread, max_message_bytes: usize, failed_at: ?i64) !void {
     var socket: ssh_tunnel.Socket = undefined;
@@ -904,7 +908,7 @@ pub fn dialWs(a: std.mem.Allocator, t: endpoint.Try, conn: *wsc.Connection, rand
         .unix, .ssh => null,
     };
     var header: [endpoint.max_host_header_bytes]u8 = undefined;
-    try wsc.upgrade(os.io(), a, conn, stream, .{ .max_message_bytes = max_message_bytes, .random = random }, wsc.Clock.init(&system_clock, SystemClock.mono), path, endpoint.hostHeader(t, &header), subprotocol, .{ .silence_ms = before(failed_at, hello_silence_ms), .stop_fd = thread.ends[0], .halt_fd = thread.halt[0] }, tls);
+    try wsc.upgrade(os.io(), a, conn, stream, .{ .max_message_bytes = max_message_bytes, .random = random }, system_clock, path, endpoint.hostHeader(t, &header), subprotocol, .{ .silence_ms = before(failed_at, hello_silence_ms), .stop_fd = thread.ends[0], .halt_fd = thread.halt[0] }, tls);
 }
 
 fn before(failed_at: ?i64, bound_ms: i64) i64 {
@@ -1522,7 +1526,7 @@ test "a login ssh waits on ends with its attempt, at a Retry and at a pause, and
     try testing.expect(!down.failed);
 }
 
-test "a question ssh asks takes one answer, for its own serial, wiped once it is sent; a refusal or a cancel after it waits for a Retry, and a Retry ends the question" {
+test "a question ssh asks takes one answer, for its own serial, wiped once it is sent; a refusal or a cancel after it waits for a Retry, and a Retry ends the question; after a late answer ssh can't connect after, the next attempt's question says the login timed out, until a disconnect" {
     var fake = try test_data.FakeRex.install();
     defer fake.remove();
     var wake = try os.pipe2(.{ .NONBLOCK = true, .CLOEXEC = true });
@@ -1533,11 +1537,11 @@ test "a question ssh asks takes one answer, for its own serial, wiped once it is
     var heard: std.ArrayList(u8) = .empty;
     defer heard.deinit(testing.allocator);
     try test_data.awaitHeard(h, wake, &heard, "1");
-    h.answer(9, "stale");
+    h.answer(9, "stale", false);
     const untaken = h.line.shared.lock().answer.given;
     h.line.shared.unlock();
     try testing.expectEqual(@as(?ssh_tunnel.Reply, null), untaken);
-    h.answer(1, "a\"b");
+    h.answer(1, "a\"b", false);
     try test_data.awaitHeard(h, wake, &heard, "1d");
     const sent = h.line.shared.lock().answer.text;
     h.line.shared.unlock();
@@ -1546,10 +1550,29 @@ test "a question ssh asks takes one answer, for its own serial, wiped once it is
     try test_data.awaitHeard(h, wake, &heard, "1d2");
     h.retryNow(.by_person);
     try test_data.awaitHeard(h, wake, &heard, "1d2,3");
-    h.answer(3, null);
+    h.answer(3, null, false);
     try test_data.awaitHeard(h, wake, &heard, "1d2,3,d");
     try testing.expect(!test_log.readyWithin(wake[0], 100));
     try testing.expectEqual(@as(usize, 3), try fake.starts(asks));
+
+    const late = try Host.create(testing.allocator, &.{.{ .ssh = "ssh://drops.invalid" }}, .{}, .{ .ctx = &wake, .func = test_data.pipeWake }, .{ .waits_ms = &.{60_000} });
+    defer late.destroy();
+    heard.clearRetainingCapacity();
+    try test_data.awaitHeard(late, wake, &heard, "1");
+    late.answer(1, "x", true);
+    try test_data.awaitHeard(late, wake, &heard, "1d");
+    late.retryNow(.by_person);
+    try test_data.awaitHeard(late, wake, &heard, "1d2t");
+    late.answer(2, "x", false);
+    try test_data.awaitHeard(late, wake, &heard, "1d2td");
+    late.retryNow(.by_person);
+    try test_data.awaitHeard(late, wake, &heard, "1d2td3");
+    late.answer(3, "x", true);
+    try test_data.awaitHeard(late, wake, &heard, "1d2td3d");
+    late.pause();
+    try test_data.awaitHeard(late, wake, &heard, "1d2td3dp");
+    late.resumeLink();
+    try test_data.awaitHeard(late, wake, &heard, "1d2td3dp4");
 }
 
 test "a host started paused dials nothing and says paused, dials once resumed, and a pause ends its connection and rests it again; a pause and a destroy end one whose peer reads nothing at once, its socket full" {

@@ -14,6 +14,7 @@ const endpoint = @import("../rex/endpoint.zig");
 const config_mod = @import("../desk/config.zig");
 const desk_toasts = @import("../desk/toasts.zig");
 const update = @import("../desk/update.zig");
+const install = @import("../install.zig");
 const fixture = @import("../desk/fixture.zig");
 const keymap = @import("../desk/keymap.zig");
 const rows = @import("../desk/rows.zig");
@@ -72,6 +73,7 @@ pub const Rig = struct {
     closed: bool = false,
     fresh_prefs: bool = false,
     views_held: bool = false,
+    relaunching: ?[:0]const u8 = null,
 
     /// Opens the window with `config` as its config.toml, which stays
     /// until close: the window follows it.
@@ -200,6 +202,7 @@ pub const Rig = struct {
         const self: *Rig = @ptrCast(@alignCast(data));
         const win = self.win orelse return;
         if (@as(*c.GtkWindow, @ptrCast(win.window)) != window) return;
+        self.relaunching = win.relaunching;
         windowRemoved(app, window, win);
         self.win = null;
     }
@@ -689,6 +692,7 @@ pub fn deaf(_: *Wakes) void {}
 pub const Fact = union(enum) {
     active: *Window,
     inactive: *Window,
+    unfocused: *Window,
     toast: ToastFact,
     host_up: *store_mod.Host,
     host_down: *store_mod.Host,
@@ -728,6 +732,7 @@ const Wait = struct {
         return switch (self.fact) {
             .active => |win| c.gtk_window_is_active(@ptrCast(win.window)) != 0,
             .inactive => |win| c.gtk_window_is_active(@ptrCast(win.window)) == 0,
+            .unfocused => |win| c.gtk_window_is_active(@ptrCast(win.window)) == 0 and c.gdk_toplevel_get_state(@ptrCast(c.gtk_native_get_surface(@ptrCast(win.window)).?)) & c.GDK_TOPLEVEL_STATE_FOCUSED == 0,
             .toast => |f| (toastOf(f.win, f.key) != null) == f.present,
             .host_up => |h| upAndSynced(h),
             .host_down => |h| h.conn == .down,
@@ -904,7 +909,7 @@ fn popoverWidget(win: *Window, kind: Popover) *c.GtkWidget {
 
 fn describe(rig: *Rig, fact: Fact) void {
     switch (fact) {
-        .active, .inactive => |win| std.debug.print("window active={}", .{c.gtk_window_is_active(@ptrCast(win.window)) != 0}),
+        .active, .inactive, .unfocused => |win| std.debug.print("window active={}", .{c.gtk_window_is_active(@ptrCast(win.window)) != 0}),
         .toast => |f| std.debug.print("toast present={}", .{toastOf(f.win, f.key) != null}),
         .host_up, .host_down, .host_failed => |h| std.debug.print("host {s} conn={t} synced={}", .{ h.name, h.conn, h.synced }),
         .hosts_read => |h| std.debug.print("host {s} conn={t} synced={} hosts_gen={d}", .{ h.name, h.conn, h.synced, h.hosts_gen }),
@@ -1067,11 +1072,15 @@ pub const Opened = struct {
 
 pub const Releases = struct {
     pub var failure: ?anyerror = null;
+    pub var newest: []const u8 = fixture.release_newest;
+    pub var from: install.From = .{};
     pub var wall_ms: i64 = 0;
     var asked: std.atomic.Value(u32) = .init(0);
 
     pub fn serve(win: *Window, version: []const u8) void {
         failure = null;
+        newest = fixture.release_newest;
+        from = .{};
         wall_ms = 1_797_405_120_000;
         asked.store(0, .release);
         win.update.deinit();
@@ -1086,8 +1095,8 @@ pub const Releases = struct {
 
     fn fetch(_: []const u8) update.Answer {
         defer _ = asked.fetchAdd(1, .acq_rel);
-        if (failure) |err| return .{ .failed = err };
-        return .{ .location = a.dupe(u8, fixture.release_newest) catch return .{ .failed = error.OutOfMemory } };
+        if (failure) |err| return .{ .location = err };
+        return .{ .location = a.dupe(u8, newest), .replaceable = install.replaceable(from) };
     }
 
     pub fn dayLater(win: *Window) !void {
@@ -1317,9 +1326,10 @@ pub fn nextFrame(term: *TerminalWidget) !void {
 pub fn framesPainted(widget: *c.GtkWidget) !void {
     const Painted = struct {
         painted: u64 = 0,
-        fn after(_: *c.GdkFrameClock, data: ?*anyopaque) callconv(.c) void {
+        fn after(clock: *c.GdkFrameClock, data: ?*anyopaque) callconv(.c) void {
             const s: *@This() = @ptrCast(@alignCast(data.?));
             s.painted += 1;
+            if (!s.reached()) c.gdk_frame_clock_request_phase(clock, c.GDK_FRAME_CLOCK_PHASE_PAINT);
         }
         fn reached(s: *@This()) bool {
             return s.painted >= 2;

@@ -6,6 +6,7 @@ const c = g.c;
 const rows = @import("../desk/rows.zig");
 const actions = @import("../desk/actions.zig");
 const prefs = @import("../desk/prefs.zig");
+const popover = @import("popover.zig");
 const row_cells = @import("row_cells.zig");
 const marquee = @import("../desk/marquee.zig");
 const theme = @import("../desk/theme.zig");
@@ -18,7 +19,7 @@ pub const Event = union(enum) {
     /// The Activity button: true lists Activity, false the sessions.
     mode: bool,
     filter: FilterEvent,
-    menu: struct { key: rows.Key, anchor: *c.GtkWidget },
+    menu: struct { key: rows.Key, at: popover.Anchor },
     close: rows.Key,
     fold: rows.Key,
     add: rows.Key,

@@ -1,4 +1,4 @@
-//! nom-gui's entry: runs the desk, or with --dump prints one host's store for a few seconds.
+//! nom-gui's entry: runs the desk, or with --version alone prints nom's version and nothing else, or with --dump prints one host's store for a few seconds.
 const std = @import("std");
 const os = @import("os.zig");
 const application = @import("gui/application.zig");
@@ -12,6 +12,10 @@ pub const panic = std.debug.FullPanic(log.panic);
 pub fn main(init: std.process.Init) u8 {
     os.initIo(init.io);
     const args = init.minimal.args.vector;
+    if (args.len == 2 and std.mem.eql(u8, std.mem.span(args[1]), "--version")) {
+        os.writeAll(1, @import("build_options").version ++ "\n") catch return 1;
+        return 0;
+    }
     for (args, 0..) |arg, i| if (std.mem.eql(u8, std.mem.span(arg), "--dump")) {
         const seconds = if (i + 1 < args.len) std.fmt.parseInt(u32, std.mem.span(args[i + 1]), 10) catch 3 else 3;
         return dump(application.rexArg(args) orelse return 2, seconds);

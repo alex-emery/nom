@@ -53,7 +53,7 @@ pub const Row = struct {
     second: []const u8 = "",
     /// Line 1, at the right: an Activity row's age ("now", "2m").
     age: []const u8 = "",
-    tab_name: []const u8 = "",
+    also: []const u8 = "",
     chip: Chip = .{},
     /// Column 2, line 0, when no number takes it (see `end`).
     rest: Rest = .none,
@@ -729,7 +729,7 @@ pub fn anything(arena: std.mem.Allocator, in: Input) !Picks {
                 const w = if (window_id) |id| if (h.view(s)) |v| v.window(id) else null else null;
                 var words: std.ArrayList(u8) = .empty;
                 try words.print(arena, "{s} {s} {s}", .{ h.name, hosts.shownName(h), if (h.session(s)) |held| held.label else "" });
-                if (row.tab_name.len > 0) try words.print(arena, " {s}", .{row.tab_name});
+                try words.appendSlice(arena, row.also);
                 const pane = if (row.target == .tab) row.target.tab.block else null;
                 if (w) |win| for (win.layerList()) |l| for (l.blockList()) |b| if (b.block_id) |id| if (h.factsOf(id)) |f| {
                     if (pane != null and !pane.?.eql(id)) continue;
@@ -772,7 +772,7 @@ pub fn root(arena: std.mem.Allocator, in: Input, shown: actions.Ctx, km: *const 
         }).?;
         try items.append(arena, switch (row.target) {
             .session => .{ .title = row.title, .detail = hosts.shownName(h), .words = try std.fmt.allocPrint(arena, "{s} {s}", .{ h.name, hosts.shownName(h) }), .group = .sessions, .head = "Sessions" },
-            .tab => .{ .title = row.title, .detail = try std.fmt.allocPrint(arena, "{s} \u{203a} {s}", .{ hosts.shownName(h), at.sub }), .words = row.dim, .group = .tabs, .head = "Tabs", .icon = if (row.lead == .icons) row.lead.icons.names[0] else "" },
+            .tab => .{ .title = row.title, .detail = try std.fmt.allocPrint(arena, "{s} \u{203a} {s}", .{ hosts.shownName(h), at.sub }), .words = try std.mem.concat(arena, u8, &.{ row.dim, row.also }), .group = .tabs, .head = "Tabs", .icon = if (row.lead == .icons) row.lead.icons.names[0] else "" },
             else => unreachable,
         });
         try targets.append(arena, .{ .go = row.target });
@@ -876,7 +876,7 @@ pub fn tabList(arena: std.mem.Allocator, h: *const store.Host, s: api.SessionId,
             if (moving_from) |held| if (held.eql(id)) continue;
             var buf: title.Buf = undefined;
             const shown = title.tab(w, if (w.focused_block_id) |b| h.factsOf(b) else null, prefer_generated, &buf);
-            try items.append(arena, .{ .title = try arena.dupe(u8, shown), .words = head, .head = head });
+            try items.append(arena, .{ .title = try arena.dupe(u8, shown), .words = try std.mem.concat(arena, u8, &.{ head, try alsoNamed(arena, h, w, null, "") }), .head = head });
             try targets.append(arena, .{ .go = .{ .tab = .{ .host = h.handle, .session = session.id, .window = id } } });
         }
     };
@@ -958,7 +958,7 @@ fn tabs(arena: std.mem.Allocator, out: *std.ArrayList(Row), in: Input) !void {
                     .key = .{ .kind = .detached, .id = id.uuid },
                     .target = target,
                     .lead = iconLead(in, title.paneIcon(f), title.tileFor(title.paneTile(f), in.cfg.sidebar, true, false)),
-                    .title = try arena.dupe(u8, firstOf(&.{ title.termTitle(f, in.cfg.titles.prefer_generated), f.process, b.label, "Detached pane" })),
+                    .title = try arena.dupe(u8, firstOf(&.{ title.termTitle(f, in.cfg.titles.prefer_generated), title.displayName(f.process), b.label, "Detached pane" })),
                     .dim = "detached",
                     .stale = stale,
                 });
@@ -1115,7 +1115,7 @@ fn item(arena: std.mem.Allocator, in: Input, it: status.Item) !?Row {
         .title = try arena.dupe(u8, name.name),
         .dim = try arena.dupe(u8, name.dir),
         .shown = shown,
-        .tab_name = if (title.windowNamed(w)) try arena.dupe(u8, w.label) else "",
+        .also = try alsoNamed(arena, it.host, w, it.block, if (title.windowNamed(w)) w.label else ""),
         .menu = .item,
         .closes = true,
         .stale = it.host.conn != .up,
@@ -1171,6 +1171,7 @@ fn tabRow(arena: std.mem.Allocator, h: *store.Host, w: *const api.Window, in: In
         .lead = lead,
         .title = try arena.dupe(u8, name.name),
         .dim = try arena.dupe(u8, name.dir),
+        .also = try alsoNamed(arena, h, w, null, ""),
         .shown = shown,
         .closes = true,
         .stale = h.conn != .up,
@@ -1182,7 +1183,19 @@ fn tabRow(arena: std.mem.Allocator, h: *store.Host, w: *const api.Window, in: In
     return row;
 }
 
-/// The rows a query keeps: each tab-level row whose title, tab's name, grey
+fn alsoNamed(arena: std.mem.Allocator, h: *const store.Host, w: *const api.Window, only: ?api.BlockId, tab_name: []const u8) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    if (tab_name.len > 0) try out.print(arena, " {s}", .{tab_name});
+    for (w.layerList()) |l| for (l.blockList()) |*b| if (b.block_id) |id| {
+        if (only != null and !only.?.eql(id)) continue;
+        if (title.blockNamed(b)) try out.print(arena, " {s}", .{b.label});
+        const process = if (h.factsOf(id)) |f| f.process else "";
+        if (!std.mem.eql(u8, title.displayName(process), process)) try out.print(arena, " {s}", .{process});
+    };
+    return out.items;
+}
+
+/// The rows a query keeps: each tab-level row whose title, other names, grey
 /// text, second line or a heading above it holds the query, and the headings
 /// above a kept row.
 fn keep(arena: std.mem.Allocator, list: []Row, query: []const u8) ![]Row {
@@ -1200,7 +1213,7 @@ fn keep(arena: std.mem.Allocator, list: []Row, query: []const u8) ![]Row {
             named[1] = row.title;
         },
         .tab, .item, .detached, .forward => {
-            const names = [_][]const u8{ row.title, row.tab_name, row.dim, row.second, named[0], named[1] };
+            const names = [_][]const u8{ row.title, row.also, row.dim, row.second, named[0], named[1] };
             const hit = for (names) |n| {
                 if (std.ascii.findIgnoreCase(n, query) != null) break true;
             } else false;
@@ -1264,10 +1277,10 @@ test "rows: each kind and program status fills its slots, in the tabs list and i
     try fixture.expectRows(&.{
         .{ .key = hostKey(box), .target = .{ .host = box.handle }, .lead = hostLead(box), .title = "This Computer", .menu = .host, .fold = .open },
         .{ .key = .{ .kind = .session, .id = desk.work.uuid }, .target = .{ .session = .{ .host = box.handle, .session = desk.work } }, .title = "work", .shown = true, .menu = .session, .fold = .open, .add = true },
-        .{ .key = fixture.tabKey(1), .target = desk.tab(1), .lead = fixture.progLead(fixture.neovim_icon), .title = "editor", .ordinal = 1, .menu = .tab, .closes = true },
+        .{ .key = fixture.tabKey(1), .target = desk.tab(1), .lead = fixture.progLead(fixture.neovim_icon), .title = "editor", .also = " nvim", .ordinal = 1, .menu = .tab, .closes = true },
         .{ .key = fixture.tabKey(2), .target = desk.tab(2), .lead = fixture.progLead(fixture.shell_icon), .title = "zsh", .dim = "~/src", .ordinal = 2, .shown = true, .menu = .tab, .closes = true },
-        .{ .key = fixture.tabKey(3), .target = desk.tab(3), .lead = stack, .title = "nvim", .rest = .working, .ordinal = 3, .menu = .tab, .closes = true },
-        .{ .key = fixture.tabKey(4), .target = desk.tab(4), .lead = fixture.progLead(fixture.claude_icon), .title = "lane", .dot = .blocked, .chip = .{ .msg = "Allow edit?" }, .ordinal = 4, .menu = .tab, .closes = true, .hops = true },
+        .{ .key = fixture.tabKey(3), .target = desk.tab(3), .lead = stack, .title = "Neovim", .also = " nvim", .rest = .working, .ordinal = 3, .menu = .tab, .closes = true },
+        .{ .key = fixture.tabKey(4), .target = desk.tab(4), .lead = fixture.progLead(fixture.claude_icon), .title = "Fix the build", .also = " lane", .dot = .blocked, .chip = .{ .msg = "Allow edit?" }, .ordinal = 4, .menu = .tab, .closes = true, .hops = true },
         .{ .key = fixture.tabKey(5), .target = desk.tab(5), .lead = fixture.progLead(fixture.build_icon), .title = "make", .dot = .failed, .chip = .{ .msg = "2 tests failed" }, .ordinal = 5, .menu = .tab, .closes = true, .hops = true },
         .{ .key = fixture.tabKey(6), .target = desk.tab(6), .lead = fixture.progLead(fixture.zig_icon), .title = "zig", .dot = .unseen, .ordinal = 6, .menu = .tab, .closes = true },
         .{ .key = fixture.tabKey(7), .target = desk.tab(7), .lead = fixture.progLead(fixture.shell_icon), .title = "htop", .ordinal = 7, .menu = .tab, .closes = true },
@@ -1314,7 +1327,7 @@ test "rows: each kind and program status fills its slots, in the tabs list and i
     desk.gone.login = null;
     try testing.expect(find(login_list, hostKey(desk.gone)).?.trouble);
     try testing.expectEqual(Dot.none, find(login_list, hostKey(desk.gone)).?.dot);
-    desk.gone.question = .{ .serial = 1, .address = "", .asks = .password, .again = false, .text = &.{} };
+    desk.gone.question = .{ .serial = 1, .address = "", .asks = .password, .why = .first, .asked_ns = 0, .text = &.{} };
     const asking_list = try desk.fx.list(.tabs, "");
     const was_on = desk.fx.place.host;
     desk.fx.place.host = desk.gone.key;
@@ -1353,7 +1366,8 @@ test "rows: each kind and program status fills its slots, in the tabs list and i
             return .{ .key = fixture.itemKey(n), .target = d.reported(n), .lead = fixture.progLead(icon), .title = name, .second = second, .closes = true, .menu = .item };
         }
     }.of;
-    var blocked = itemRow(&desk, 4, fixture.claude_icon, "lane", "work");
+    var blocked = itemRow(&desk, 4, fixture.claude_icon, "Fix the build", "work");
+    blocked.also = " lane";
     blocked.dot = .blocked;
     blocked.hops = true;
     blocked.age = "2m";
@@ -1475,8 +1489,8 @@ test "rows: each kind and program status fills its slots, in the tabs list and i
         .{ 0, "This Computer", "", "empty", "", "", false },
         .{ 1, "This Computer", "work", "editor", "", "", false },
         .{ 1, "This Computer", "work", "zsh", "~/src", "", true },
-        .{ 1, "This Computer", "work", "nvim", "", "•••", false },
-        .{ 1, "This Computer", "work", "lane", "", "Waiting for you 2m", false },
+        .{ 1, "This Computer", "work", "Neovim", "", "•••", false },
+        .{ 1, "This Computer", "work", "Fix the build", "", "Waiting for you 2m", false },
         .{ 1, "This Computer", "work", "make", "", "Failed", false },
         .{ 1, "This Computer", "work", "zig", "", "Done now", false },
         .{ 1, "This Computer", "work", "htop", "", "Done", false },
@@ -1486,7 +1500,7 @@ test "rows: each kind and program status fills its slots, in the tabs list and i
         .{ 1, "This Computer", "work", "fwd -L 127.0.0.1:0:db:5432", "no client relays it", "", false },
         .{ 1, "This Computer", "work", "127.0.0.1:50025 → db:6379", "no client relays it", "", false },
         .{ 1, "This Computer", "logs", "tail", "", "", false },
-        .{ 2, "Blocked", "", "lane", "work", "2m", false },
+        .{ 2, "Blocked", "", "Fix the build", "work", "2m", false },
         .{ 2, "Failed", "", "make", "work", "", false },
         .{ 2, "Working", "", "cargo", "work", "", false },
         .{ 2, "Working", "", "link step", "work", "", false },
@@ -1508,10 +1522,12 @@ test "rows: each kind and program status fills its slots, in the tabs list and i
     // heading in Activity carries none.
     try testing.expectEqualStrings("nom-host-laptop-symbolic", any.items[0].head_icon);
     try testing.expectEqualStrings("", any.items[16].head_icon);
-    try testing.expectEqualStrings("box This Computer work notes.md", any.items[3].words);
+    try testing.expectEqualStrings("box This Computer work nvim notes.md", any.items[3].words);
+    try testing.expectEqualStrings("box This Computer work lane Fix the build", any.items[6].words);
+    try testing.expectEqualStrings("box This Computer work lane Fix the build", any.items[16].words);
     // Prefer Generated Titles drops the title a shell set from them, as from the row.
     try testing.expectEqualStrings("box This Computer work", any.items[4].words);
-    try testing.expectEqualStrings("box This Computer work link step", any.items[5].words);
+    try testing.expectEqualStrings("box This Computer work nvim link step", any.items[5].words);
     try testing.expectEqualStrings("box This Computer work", any.items[18].words);
     try testing.expectEqual(Pick{ .go = desk.tab(2) }, any.targets[4]);
     try testing.expectEqual(Pick{ .go = desk.reported(4) }, any.targets[16]);
@@ -1532,7 +1548,7 @@ test "rows: each kind and program status fills its slots, in the tabs list and i
     try testing.expectEqual(Pick{ .go = desk.tab(1) }, commands.targets[1]);
     // A search for the machine's name finds the own host's session.
     try testing.expect(std.mem.indexOfScalar(usize, try palette.rank(a, "box", commands.items, null), 0) != null);
-    for ([_][2][]const u8{ .{ "spr", "Split Pane Right" }, .{ "search", "Find…" }, .{ "dark", "Switch Appearance Mode" }, .{ "light", "Switch Appearance Mode" }, .{ "palette", "Change Theme…" }, .{ "rounded cursor", "Enable Rounded Cursor" } }) |leads| {
+    for ([_][2][]const u8{ .{ "spr", "Split Pane Right" }, .{ "search", "Find…" }, .{ "dark", "Switch Appearance Mode" }, .{ "light", "Switch Appearance Mode" }, .{ "palette", "Change Theme…" }, .{ "rounded cursor", "Enable Rounded Cursor" }, .{ "lane", "Fix the build" } }) |leads| {
         errdefer std.debug.print("{s}\n", .{leads[0]});
         try testing.expectEqualStrings(leads[1], commands.items[(try palette.rank(a, leads[0], commands.items, null))[0]].title);
     }
@@ -1555,7 +1571,7 @@ test "rows: each kind and program status fills its slots, in the tabs list and i
     defer served.deinit();
     box.creators = @constCast("{\"creators\":[{\"name\":\"com.superlogical.fs\",\"title\":\"Files\"}]}");
     const browsing = try root(a, desk.fx.input(.tabs, ""), .{ .host_up = true, .focused_creator = "com.superlogical.fs" }, &served);
-    for ([_][2][]const u8{ .{ "work", "Sessions" }, .{ "nvim", "Tabs" }, .{ "Copy Path", "Files" }, .{ "Sort by Name", "Commands" }, .{ "Dev Layout", "Commands" }, .{ "Split Pane Right", "Pane" }, .{ "Reload Config", "Commands" }, .{ "Enable Rounded Cursor", "Commands" } }) |under| {
+    for ([_][2][]const u8{ .{ "work", "Sessions" }, .{ "Neovim", "Tabs" }, .{ "Copy Path", "Files" }, .{ "Sort by Name", "Commands" }, .{ "Dev Layout", "Commands" }, .{ "Split Pane Right", "Pane" }, .{ "Reload Config", "Commands" }, .{ "Enable Rounded Cursor", "Commands" } }) |under| {
         errdefer std.debug.print("{s}\n", .{under[0]});
         try testing.expectEqualStrings(under[1], (rowNamed(browsing.items, under[0]) orelse return error.TestNoRow).head);
     }
@@ -1587,17 +1603,18 @@ test "rows: each kind and program status fills its slots, in the tabs list and i
     // Go to Tab lists the shown session's tabs by the titles the sidebar
     // shows, a shell's directory after its name on one line; Move Pane to
     // Tab… leaves out the pane's own tab.
-    const titled = [_][]const u8{ "editor", "zsh ~/src", "nvim", "lane", "make", "zig", "htop", "less" };
+    const titled = [_][]const u8{ "editor", "zsh ~/src", "Neovim", "Fix the build", "make", "zig", "htop", "less" };
     const in_work = try tabList(a, box, desk.work, null, desk.fx.cfg.titles.prefer_generated);
     try testing.expectEqual(titled.len, in_work.items.len);
     for (titled, in_work.items) |want, it| try testing.expectEqualStrings(want, it.title);
     for (in_work.items) |it| try testing.expectEqualStrings("", it.head);
     try testing.expectEqualDeep(Pick{ .go = desk.tab(2) }, in_work.targets[1]);
     const moving = try tabList(a, box, desk.work, fixture.window(2), desk.fx.cfg.titles.prefer_generated);
-    try testing.expectEqualStrings("nvim", moving.items[1].title);
+    try testing.expectEqualStrings("Neovim", moving.items[1].title);
     try testing.expectEqual(titled.len, moving.items.len);
     for (moving.items[0 .. titled.len - 1]) |it| try testing.expectEqualStrings("work", it.head);
-    for (moving.items[0 .. titled.len - 1]) |it| try testing.expectEqualStrings("work", it.words);
+    for (moving.items[0 .. titled.len - 1]) |it| try testing.expect(std.mem.startsWith(u8, it.words, "work"));
+    try testing.expectEqualStrings("work lane", moving.items[2].words);
     const elsewhere = moving.items[titled.len - 1];
     try testing.expectEqualStrings("tail", elsewhere.title);
     try testing.expectEqualStrings("logs", elsewhere.head);
@@ -2039,11 +2056,14 @@ test "rows: the filter keeps a match and the headings above it, collapsed or not
             for (want, list.rows) |w, row| try testing.expectEqualStrings(w, row.title);
         }
     };
-    const cargo = try desk.fx.list(.tabs, "NVI");
-    try Expect.titles(cargo, &.{ "This Computer", "work", "nvim" });
+    try Expect.titles(try desk.fx.list(.tabs, "NVI"), &.{ "This Computer", "work", "editor", "Neovim" });
+    try Expect.titles(try desk.fx.list(.tabs, "lane"), &.{ "This Computer", "work", "Fix the build" });
+    try Expect.titles(try desk.fx.list(.activity, "lane"), &.{ "Blocked", "Fix the build" });
+    const cargo = try desk.fx.list(.tabs, "EOV");
+    try Expect.titles(cargo, &.{ "This Computer", "work", "Neovim" });
     // The match is the title's first, case-folded; a heading has none unless
     // its own name holds the query, and a match in the grey text marks nothing.
-    try testing.expectEqual(@as(?Hit, .{ .start = 0, .len = 3 }), cargo.rows[2].hit);
+    try testing.expectEqual(@as(?Hit, .{ .start = 1, .len = 3 }), cargo.rows[2].hit);
     try testing.expectEqual(@as(?Hit, null), cargo.rows[0].hit);
     try testing.expectEqual(@as(?Hit, null), (try desk.fx.list(.tabs, "src")).rows[2].hit);
     try testing.expectEqual(@as(?Hit, .{ .start = 1, .len = 2 }), (try desk.fx.list(.tabs, "or")).rows[1].hit);
@@ -2060,7 +2080,7 @@ test "rows: the filter keeps a match and the headings above it, collapsed or not
     try testing.expectEqual(fixture.tabKey(1), pick(unfiltered).?.key);
     try testing.expectEqualStrings("", find(try desk.fx.list(.tabs, "lane"), fixture.tabKey(4)).?.chip.msg);
 
-    try Expect.titles(try desk.fx.list(.activity, "blocked"), &.{ "Blocked", "lane" });
+    try Expect.titles(try desk.fx.list(.activity, "blocked"), &.{ "Blocked", "Fix the build" });
     try Expect.titles(try desk.fx.list(.activity, "htop"), &.{ "Done", "htop" });
     const split_tab: *api.Window = @constCast(desk.box.view(desk.work).?.window(fixture.window(3)).?);
     const unnamed = split_tab.label;

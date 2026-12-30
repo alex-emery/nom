@@ -5,6 +5,7 @@ const g = @import("gobject.zig");
 const test_pointer = @import("test_pointer.zig");
 const test_keyboard = @import("test_keyboard.zig");
 const test_rig = @import("test_rig.zig");
+const palette = @import("palette.zig");
 const Frame = @import("tab_area.zig").Frame;
 const prompts = @import("../desk/prompts.zig");
 const actions = @import("../desk/actions.zig");
@@ -352,6 +353,24 @@ fn tickedRow(win: *Window) ?usize {
     return null;
 }
 
+fn expectWholeRows(win: *Window) !void {
+    try test_rig.framesPainted(win.palette.root);
+    const end = c.gtk_widget_get_height(win.palette.scroller);
+    try testing.expectEqual(c.gtk_widget_get_height(c.gtk_widget_get_parent(win.palette.scroller)), end);
+    var bottom: f64 = 0;
+    var i: c_int = 0;
+    while (bottom < @as(f64, @floatFromInt(end))) : (i += 1) {
+        const row: *c.GtkWidget = @ptrCast(c.gtk_list_box_get_row_at_index(@ptrCast(win.palette.list), i) orelse break);
+        const at = try test_rig.boundsIn(row, win.palette.scroller);
+        bottom = at.origin.y + at.size.height;
+    }
+    try testing.expectEqual(@as(f64, @floatFromInt(end)), bottom);
+}
+
+fn searchIcon(win: *Window) ?[]const u8 {
+    return std.mem.span(c.gtk_entry_get_icon_name(@ptrCast(win.palette.entry), c.GTK_ENTRY_ICON_PRIMARY) orelse return null);
+}
+
 fn rowText(win: *Window, i: c_int) ?[]const u8 {
     const row = c.gtk_list_box_get_row_at_index(@ptrCast(win.palette.list), i) orelse return null;
     var child = c.gtk_widget_get_first_child(c.gtk_list_box_row_get_child(row));
@@ -479,7 +498,7 @@ test "rex's keymap holds the chords: a held Ctrl+Shift+/ toggles the sidebar onc
 
     var shown: [32]u8 = undefined;
     try testing.expectEqualStrings("F11", win.keymap.chordOf("client.window.fullscreen.toggle", &shown));
-    try testing.expectEqualStrings("Ctrl+Alt+Enter", win.keymap.chordOf("pane.float", &shown));
+    try testing.expectEqualStrings("Ctrl+Alt+Return", win.keymap.chordOf("pane.float", &shown));
     const pair = try rig.newSession();
     const west = pair.pane.block;
     try watch.press(keyboard, "ctrl+shift+d");
@@ -958,6 +977,14 @@ test "Rename Tab offers Restore Default Title on a named tab and Rename to once 
     try test_pointer.spinUntil(Labelled{ .host = host, .s = s, .w = tab_id, .want = "nomnamed" }, Labelled.reached);
     win.run(.{ .action = .tab_rename });
     try testing.expectEqualStrings("Restore Default Title", rowText(win, 0) orelse "(no row)");
+    try test_rig.framesPainted(win.window);
+    {
+        const words = c.gtk_widget_get_width(@ptrCast(@alignCast(c.gtk_editable_get_delegate(@ptrCast(win.palette.entry)))));
+        const field = try test_rig.Pixels.read(win.palette.entry);
+        defer field.deinit();
+        const selected = field.at((field.width - @as(usize, @intCast(words))) / 2, field.height / 2);
+        try testing.expect(!test_rig.near(selected, win.chrome().chromePalette().raised));
+    }
     try keyboard.press("return");
     try test_pointer.spinUntil(Labelled{ .host = host, .s = s, .w = tab_id, .want = "" }, Labelled.reached);
     win.run(.{ .action = .tab_rename });
@@ -977,6 +1004,7 @@ test "Rename Tab offers Restore Default Title on a named tab and Rename to once 
     try keyboard.typeText("tab");
     try rig.until(.{ .typed = .{ .win = win, .text = "nomtab" } });
     try testing.expectEqualStrings("Rename to \u{201c}nomtab\u{201d}", rowText(win, 0) orelse "(no row)");
+    try testing.expectEqual(@as(?[]const u8, null), searchIcon(win));
     try keyboard.press("return");
     try test_pointer.spinUntil(Labelled{ .host = host, .s = s, .w = tab_id, .want = "nomtab" }, Labelled.reached);
     try keyboard.typeText("zq");
@@ -1007,7 +1035,20 @@ test "Rename Tab offers Restore Default Title on a named tab and Rename to once 
     try testing.expectEqual(footer_words.len, n_footer);
     for (footer_words, footer[0..footer_words.len]) |want, got| try testing.expectEqualStrings(want, got);
     try testing.expect(c.gtk_list_box_row_get_header(c.gtk_list_box_get_row_at_index(@ptrCast(win.palette.list), 0)) == null);
+    try testing.expectEqualStrings("Search commands, sessions, and tabs\u{2026}", std.mem.span(c.gtk_entry_get_placeholder_text(@ptrCast(win.palette.entry))));
+    try testing.expectEqualStrings("system-search-symbolic", searchIcon(win) orelse "(no icon)");
+    try expectWholeRows(win);
+    {
+        const field = try test_rig.Pixels.read(win.palette.entry);
+        defer field.deinit();
+        try testing.expectEqual(win.chrome().chromePalette().raised, field.at(field.width / 2, 1));
+    }
     try watch.press(keyboard, "n");
+    try expectWholeRows(win);
+    for ([_][]const u8{ "down", "up" }) |key| for (0..24) |_| {
+        try watch.press(keyboard, key);
+        try expectWholeRows(win);
+    };
     var headings: [5][]const u8 = undefined;
     var n_headings: usize = 0;
     var row_at: c_int = 0;
@@ -1069,6 +1110,22 @@ test "Rename Tab offers Restore Default Title on a named tab and Rename to once 
     try testing.expectEqual(@as(?usize, 2), win.palette.selected());
     try watch.press(keyboard, "escape");
     win.commit("cursor.shader", .off);
+    const many: [40]palette.Item = @splat(.{ .title = "nompick" });
+    win.palette.openList(.rows, "", &many, &.{}, .{ .multiple = true, .ticked = &.{true} });
+    try test_rig.framesPainted(win.window);
+    c.gtk_adjustment_set_value(win.palette.scroll, c.gtk_adjustment_get_upper(win.palette.scroll));
+    try test_rig.framesPainted(win.window);
+    const scrolled = c.gtk_adjustment_get_value(win.palette.scroll);
+    try pointer.click(@ptrCast(c.gtk_list_box_get_row_at_index(@ptrCast(win.palette.list), many.len - 4).?));
+    const Ticked = struct {
+        fn reached(p: *const palette.Palette) bool {
+            return p.ticks[p.ticks.len - 4];
+        }
+    };
+    try test_pointer.spinUntil(&win.palette, Ticked.reached);
+    try test_rig.framesPainted(win.window);
+    try testing.expectEqual(scrolled, c.gtk_adjustment_get_value(win.palette.scroll));
+    try watch.press(keyboard, "escape");
     try watch.press(keyboard, "ctrl+shift+p");
     try keyboard.typeText("notification rate limit");
     try rig.until(.{ .typed = .{ .win = win, .text = "notification rate limit" } });
@@ -1671,6 +1728,9 @@ test "Ctrl+Return on a palette command, in a palette left open while init.lua is
     try watch.press(keyboard, "a");
     try testing.expect(win.palette.open);
     try testing.expectEqualStrings(shortcuts.refused, std.mem.span(c.gtk_label_get_text(@ptrCast(win.palette.note))));
+    try testing.expectEqualStrings("", std.mem.span(c.gtk_editable_get_text(@ptrCast(win.palette.entry))));
+    try testing.expect(c.gtk_editable_get_editable(@ptrCast(win.palette.entry)) != 0);
+    c.gtk_editable_set_text(@ptrCast(win.palette.entry), "pasted");
     try testing.expectEqualStrings("", std.mem.span(c.gtk_editable_get_text(@ptrCast(win.palette.entry))));
     try testing.expect(!rig.writing(shortcuts_path) and c.g_file_test(shortcuts_path.ptr, c.G_FILE_TEST_EXISTS) == 0);
     // Ctrl+Shift+Alt+J is recorded, though the palette's own chord is

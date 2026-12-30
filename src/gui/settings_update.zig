@@ -1,9 +1,10 @@
-//! Settings › General › App Version: nom's version, a line saying the last check for a newer release failed, a line saying what the last check that worked found, View Release and Check Now.
+//! Settings › General › App Version: nom's version, a line saying the last check for a newer release failed, a line saying what the last check that worked found or how far an update is, View Release, and Check Now or, in its place, Update, Relaunch or Try Again.
 const std = @import("std");
 const g = @import("gobject.zig");
 const c = g.c;
 const Window = @import("window.zig").Window;
 const settings_ui = @import("settings.zig");
+const update = @import("../desk/update.zig");
 
 pub const Row = struct {
     win: *Window,
@@ -12,7 +13,7 @@ pub const Row = struct {
     failure: *c.GtkWidget,
     status: *c.GtkWidget,
     view: *c.GtkWidget,
-    check: *c.GtkWidget,
+    button: *c.GtkWidget,
 
     pub fn create(win: *Window) ?*Row {
         const self = win.alloc.create(Row) catch return null;
@@ -29,12 +30,12 @@ pub const Row = struct {
         const status = line(lines, "subtitle");
         c.gtk_widget_add_css_class(status, "nom-app-version-last");
         const view = settings_ui.button("View Release");
-        const check = settings_ui.button("Check Now");
+        const button = settings_ui.button("Check Now");
         c.adw_action_row_add_suffix(@ptrCast(row), view);
-        c.adw_action_row_add_suffix(@ptrCast(row), check);
-        self.* = .{ .win = win, .row = row, .title = title, .failure = failure, .status = status, .view = view, .check = check };
+        c.adw_action_row_add_suffix(@ptrCast(row), button);
+        self.* = .{ .win = win, .row = row, .title = title, .failure = failure, .status = status, .view = view, .button = button };
         g.connect(view, "clicked", &viewPressed, self);
-        g.connect(check, "clicked", &checkPressed, self);
+        g.connect(button, "clicked", &buttonPressed, self);
         g.connect(row, "destroy", &destroyed, self);
         self.follow();
         return self;
@@ -56,12 +57,12 @@ pub const Row = struct {
 
     fn viewPressed(_: *c.GtkButton, data: ?*anyopaque) callconv(.c) void {
         const self: *Row = @ptrCast(@alignCast(data));
-        self.win.viewRelease();
+        self.win.updateButton(update.view_release);
     }
 
-    fn checkPressed(_: *c.GtkButton, data: ?*anyopaque) callconv(.c) void {
+    fn buttonPressed(_: *c.GtkButton, data: ?*anyopaque) callconv(.c) void {
         const self: *Row = @ptrCast(@alignCast(data));
-        self.win.checkUpdate();
+        self.win.updateButton((self.win.update.rowButton() orelse return).button.id);
     }
 
     pub fn follow(self: *Row) void {
@@ -73,9 +74,13 @@ pub const Row = struct {
         const lines = u.rowLines(&text, if (when) |s| std.mem.span(s) else null);
         g.setText(self.failure, lines.failure);
         g.setText(self.status, lines.status);
-        c.gtk_widget_set_visible(self.view, @intFromBool(u.release != null));
-        c.gtk_widget_set_visible(self.check, @intFromBool(u.checks()));
-        c.gtk_widget_set_sensitive(self.check, @intFromBool(u.canCheck()));
+        c.gtk_widget_set_visible(self.view, @intFromBool(u.viewsRelease()));
+        const offer = u.rowButton();
+        c.gtk_widget_set_visible(self.button, @intFromBool(offer != null));
+        const held = offer orelse return;
+        c.gtk_button_set_label(@ptrCast(self.button), g.z(&text, held.button.label));
+        c.gtk_widget_set_sensitive(self.button, @intFromBool(held.enabled));
+        g.setClass(self.button, "suggested-action", held.accent);
     }
 
     fn lastChecked(self: *Row) ?[*:0]u8 {

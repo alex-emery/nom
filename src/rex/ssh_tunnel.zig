@@ -90,8 +90,9 @@ pub const Tunnel = struct {
 };
 
 pub const Login = struct { started: bool, text: []u8 };
-pub const Question = struct { confirms: bool, again: bool, text: []u8 };
-pub const Reply = enum { answered, cancelled };
+pub const Why = enum { first, wrong_answer, timed_out };
+pub const Question = struct { confirms: bool, why: Why, text: []u8 };
+pub const Reply = enum { answered, answered_late, cancelled };
 
 const Asked = struct {
     id: [max_id_bytes]u8 = @splat(0),
@@ -99,6 +100,7 @@ const Asked = struct {
     pid: i64,
     text_hash: u64,
     confirms: bool,
+    late: bool = false,
 
     fn idText(self: *const Asked) []const u8 {
         return self.id[0..self.id_len];
@@ -113,6 +115,7 @@ pub const Attempt = struct {
     unfinished: bool = false,
     question: ?Asked = null,
     answered: ?Asked = null,
+    expired: ?u64 = null,
 
     fn loginStarted(self: *Attempt, now_ms: i64) void {
         self.login_waits = true;
@@ -125,11 +128,13 @@ pub const Attempt = struct {
         self.waitEnded(now_ms);
     }
 
-    fn questionAsked(self: *Attempt, now_ms: i64, asked: Asked) bool {
+    fn questionAsked(self: *Attempt, now_ms: i64, asked: Asked) Why {
         self.question = asked;
         self.waitStarted(now_ms);
-        const last = self.answered orelse return false;
-        return last.pid == asked.pid and last.text_hash == asked.text_hash;
+        if (self.answered) |last| if (last.pid == asked.pid and last.text_hash == asked.text_hash) return .wrong_answer;
+        if (self.expired != asked.text_hash) return .first;
+        self.expired = null;
+        return .timed_out;
     }
 
     fn questionEnded(self: *Attempt, now_ms: i64, answered: bool) void {
@@ -164,7 +169,10 @@ pub const Attempt = struct {
         return if (self.since_ms) |since| since + wait_limit_ms - self.held_ms else self.until_ms;
     }
 
-    fn failed(self: Attempt, err: anyerror) anyerror {
+    fn failed(self: *Attempt, err: anyerror) anyerror {
+        if (self.answered) |last| if (last.late and !self.unfinished and err == error.SshUnreachable) {
+            self.expired = last.text_hash;
+        };
         const refused = if (self.answered) |last| err == error.SshLogin and self.question == null and !last.confirms else false;
         if (refused) return error.SshAnswerRefused;
         return switch (err) {
@@ -225,7 +233,9 @@ fn reply(in: c_int, attempt: *Attempt, asker: anytype) !void {
     var buf: [6 * (max_answer_bytes + max_id_bytes) + 64]u8 = undefined;
     defer std.crypto.secureZero(u8, &buf);
     var out: std.Io.Writer = .fixed(&buf);
-    if ((try asker.reply(asked.idText(), &out) orelse return) == .cancelled) return error.SshCancelled;
+    const given = try asker.reply(asked.idText(), &out) orelse return;
+    if (given == .cancelled) return error.SshCancelled;
+    asked.late = given == .answered_late;
     attempt.questionEnded(os.now(), true);
     os.writeAll(in, out.buffered()) catch {};
 }
@@ -252,7 +262,7 @@ fn heard(a: std.mem.Allocator, text: []const u8, attempt: *Attempt, asker: anyty
         if (line.id.len > max_id_bytes) return error.SshFailed;
         var asked: Asked = .{ .id_len = line.id.len, .pid = line.pid, .text_hash = std.hash.Wyhash.hash(0, line.text), .confirms = std.mem.eql(u8, line.kind, "confirm") };
         @memcpy(asked.id[0..line.id.len], line.id);
-        asker.question(.{ .confirms = asked.confirms, .again = attempt.questionAsked(os.now(), asked), .text = said });
+        asker.question(.{ .confirms = asked.confirms, .why = attempt.questionAsked(os.now(), asked), .text = said });
         return null;
     }
     if (std.mem.eql(u8, line.type, "done")) {
@@ -275,6 +285,7 @@ fn heard(a: std.mem.Allocator, text: []const u8, attempt: *Attempt, asker: anyty
     if (!std.mem.eql(u8, line.type, "ready")) return null;
     if (!std.mem.eql(u8, line.network, "unix") or line.socket.len == 0 or line.socket.len >= socket.len) return error.SshFailed;
     @memcpy(socket[0..line.socket.len], line.socket);
+    attempt.expired = null;
     return socket[0..line.socket.len];
 }
 
@@ -324,7 +335,7 @@ const Talk = struct {
     thread: Thread = undefined,
     helper: c_int = -1,
 
-    const Said = struct { text: ?[]const u8, then: []const u8 };
+    const Said = struct { text: ?[]const u8, then: []const u8, late: bool = false };
 
     fn deinit(self: *Talk) void {
         self.logins.deinit(testing.allocator);
@@ -354,7 +365,12 @@ const Talk = struct {
     pub fn question(self: *Talk, asked: ?Question) void {
         const said = asked orelse return self.questions.append(testing.allocator, '.') catch unreachable;
         defer testing.allocator.free(said.text);
-        self.questions.print(testing.allocator, "{s}{s}{s}", .{ if (said.confirms) "?" else "*", if (said.again) "again " else "", said.text }) catch unreachable;
+        const why = switch (said.why) {
+            .first => "",
+            .wrong_answer => "again ",
+            .timed_out => "late ",
+        };
+        self.questions.print(testing.allocator, "{s}{s}{s}", .{ if (said.confirms) "?" else "*", why, said.text }) catch unreachable;
         if (self.replied < self.replies.len) self.thread.poke();
     }
 
@@ -365,7 +381,7 @@ const Talk = struct {
         try os.writeAll(self.helper, said.then);
         if (self.replied == self.replies.len) os.close(self.helper);
         try out.print("{s}={s}\n", .{ id, said.text orelse return .cancelled });
-        return .answered;
+        return if (said.late) .answered_late else .answered;
     }
 
     pub fn login(self: *Talk, heard_login: ?Login) void {
@@ -484,7 +500,7 @@ test "ssh_tunnel hears a login ssh waits on: its text, its later text and its en
     try testing.expectEqualStrings("/run/x.sock", try readyFrom(long ++ ready, &socket));
 }
 
-test "ssh_tunnel hears ssh's questions: each kind, a withdrawn one's end, and one asked again by the same ssh after an answer; an answer goes to the helper once, a helper already gone included, and a cancel ends the attempt unsent; a refusal after an answer says so, but not after a host key's, and an unanswered question's end is unfinished; a message is a login's text, which its own end leaves; nom.log has no question or answer" {
+test "ssh_tunnel hears ssh's questions: each kind, a withdrawn one's end, and one asked again by the same ssh after an answer; an answer goes to the helper once, a helper already gone included, and a cancel ends the attempt unsent; a refusal after an answer says so, but not after a host key's, and an unanswered question's end is unfinished; a late answer ssh then can't connect after is the login timing out, so the same text asked by the next attempt says so, but not after a fresh answer, a refusal, or a question ssh asked since, and a tunnel that comes up forgets it; a message is a login's text, which its own end leaves; nom.log has no question or answer" {
     var out: test_log.Collect = .{};
     defer out.deinit();
     log.global.output = out.output();
@@ -500,7 +516,17 @@ test "ssh_tunnel hears ssh's questions: each kind, a withdrawn one's end, and on
     const withdrawn = "{\"type\":\"done\",\"id\":\"7\",\"reason\":\"withdrawn\"}\n";
     const answered = "{\"type\":\"done\",\"id\":\"7\",\"reason\":\"answered\"}\n";
     const refused = exit("auth");
-    const cases = [_]struct { text: []const u8, replies: []const Talk.Said = &.{}, err: ?anyerror = null, questions: []const u8 = "", logins: []const u8 = "", sent: []const u8 = "", helper_gone: bool = false }{
+    const cases = [_]struct { text: []const u8, replies: []const Talk.Said = &.{}, err: ?anyerror = null, questions: []const u8 = "", logins: []const u8 = "", sent: []const u8 = "", helper_gone: bool = false, timed_out: ?[]const u8 = null, then_timed_out: ?[]const u8 = null }{
+        .{ .text = first, .replies = &.{.{ .text = "aaa", .then = exit("connect"), .late = true }}, .err = error.SshUnreachable, .questions = "*word:", .sent = "7=aaa\n", .then_timed_out = "word:" },
+        .{ .text = first, .replies = &.{.{ .text = "aaa", .then = refused, .late = true }}, .err = error.SshAnswerRefused, .questions = "*word:", .sent = "7=aaa\n" },
+        .{ .text = first, .replies = &.{ .{ .text = "aaa", .then = answered ++ second, .late = true }, .{ .text = "bbb", .then = exit("connect") } }, .err = error.SshUnreachable, .questions = "*word:*again word:", .sent = "7=aaa\n8=bbb\n" },
+        .{ .text = first, .replies = &.{.{ .text = "aaa", .then = answered ++ code ++ exit("connect"), .late = true }}, .err = error.SshLoginUnfinished, .questions = "*word:*code:", .sent = "7=aaa\n" },
+        .{ .text = first, .timed_out = "word:", .replies = &.{.{ .text = "aaa", .then = answered ++ ready }}, .questions = "*late word:", .sent = "7=aaa\n" },
+        .{ .text = first, .timed_out = "word:", .replies = &.{ .{ .text = "aaa", .then = answered ++ second }, .{ .text = "bbb", .then = ready } }, .questions = "*late word:*again word:", .sent = "7=aaa\n8=bbb\n" },
+        .{ .text = exit("connect"), .timed_out = "word:", .err = error.SshUnreachable, .then_timed_out = "word:" },
+        .{ .text = first ++ exit("connect"), .timed_out = "word:", .err = error.SshLoginUnfinished, .questions = "*late word:" },
+        .{ .text = code ++ exit("connect"), .timed_out = "word:", .err = error.SshLoginUnfinished, .questions = "*code:", .then_timed_out = "word:" },
+        .{ .text = ready, .timed_out = "word:" },
         .{ .text = first, .replies = &.{.{ .text = "aaa", .then = answered ++ ready }}, .questions = "*word:", .sent = "7=aaa\n" },
         .{ .text = first, .replies = &.{.{ .text = "aaa", .then = answered ++ ready }}, .questions = "*word:", .helper_gone = true },
         .{ .text = first, .replies = &.{ .{ .text = "aaa", .then = answered ++ second }, .{ .text = "bbb", .then = refused } }, .err = error.SshAnswerRefused, .questions = "*word:*again word:", .sent = "7=aaa\n8=bbb\n" },
@@ -522,12 +548,14 @@ test "ssh_tunnel hears ssh's questions: each kind, a withdrawn one's end, and on
             errdefer std.debug.print("question case {d}\n", .{i});
             var talk: Talk = .{ .helper_gone = case.helper_gone, .replies = case.replies };
             defer talk.deinit();
+            if (case.timed_out) |text| talk.attempt.expired = std.hash.Wyhash.hash(0, text);
             var socket: Socket = undefined;
             const got = talk.read(case.text, &socket);
             if (case.err) |err| try testing.expectError(err, got) else try testing.expectEqualStrings("/run/x.sock", try got);
             try testing.expectEqualStrings(case.questions, talk.questions.items);
             try testing.expectEqualStrings(case.logins, talk.logins.items);
             try testing.expectEqualStrings(case.sent, talk.answers[0..talk.answered]);
+            try testing.expectEqual(if (case.then_timed_out) |text| std.hash.Wyhash.hash(0, text) else null, talk.attempt.expired);
         }
     }
     try testing.expect(std.mem.indexOf(u8, out.got.items, "kind=secret") != null);
@@ -556,7 +584,7 @@ test "ssh_tunnel's clock stops while a login or a question waits, which have ten
     try testing.expectEqual(@as(i64, 5 * min), attempt.held_ms);
     try testing.expectEqual(@as(i64, 30_000 + 5 * min), attempt.deadline());
     const asked: Asked = .{ .id_len = 0, .pid = 3, .text_hash = 1, .confirms = false };
-    try testing.expect(!attempt.questionAsked(20_000 + 5 * min, asked));
+    try testing.expectEqual(Why.first, attempt.questionAsked(20_000 + 5 * min, asked));
     try testing.expectEqual(@as(i64, 20_000 + 10 * min), attempt.deadline());
     attempt.loginStarted(20_000 + 6 * min);
     attempt.questionEnded(20_000 + 6 * min, true);

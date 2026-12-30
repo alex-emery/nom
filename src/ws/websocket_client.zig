@@ -421,7 +421,7 @@ pub const Tls = struct {
 };
 
 const tls_buffer_bytes = std.crypto.tls.Client.min_buffer_len;
-pub const head_bytes = 8192;
+pub const head_bytes = 32 << 10;
 
 /// The socket's bytes, read only once poll says they are there, and
 /// within silence_ms.
@@ -429,15 +429,17 @@ const SocketReader = struct {
     fd: std.posix.fd_t,
     stop_fd: std.posix.fd_t,
     silence_ms: i64,
+    clock: Clock,
+    until_ms: i64,
     err: ?anyerror = null,
     interface: std.Io.Reader,
 
     fn stream(r: *std.Io.Reader, w: *std.Io.Writer, limit: std.Io.Limit) std.Io.Reader.StreamError!usize {
         const self: *SocketReader = @alignCast(@fieldParentPtr("interface", r));
         const dest = limit.slice(try w.writableSliceGreedy(1));
-        const deadline = os.now() + self.silence_ms;
+        const deadline = @min(self.clock.monoMs() + self.silence_ms, self.until_ms);
         while (true) {
-            const left = deadline - os.now();
+            const left = deadline - self.clock.monoMs();
             if (left <= 0) return self.fail(error.ReadTimedOut);
             var fds = [_]std.posix.pollfd{
                 .{ .fd = self.fd, .events = std.posix.POLL.IN, .revents = 0 },
@@ -499,7 +501,7 @@ const SocketWriter = struct {
     }
 };
 
-const Secure = struct {
+pub const Secure = struct {
     input: SocketReader,
     output: SocketWriter,
     client: std.crypto.tls.Client,
@@ -586,7 +588,7 @@ pub fn upgrade(
     var wait = Wait.init(&out.wait_source, PollWait.ready, PollWait.writable);
     var send = Send.init(&out.wait_source, PollWait.sendNow);
     if (tls) |t| {
-        const s = try secureOver(allocator, io, stream, t, quiet);
+        const s = try secureOver(allocator, io, stream, t, quiet, clock, std.math.maxInt(i64));
         out.secure = s;
         reader = &s.client.reader;
         wait = Wait.init(s, Secure.ready, Secure.writable);
@@ -600,11 +602,11 @@ pub fn upgrade(
     out.client.connect(path, host, subprotocol) catch |err| return if (err == error.UpgradeRefused and refusedAccess(out.client.refused_status)) error.Forbidden else err;
 }
 
-pub fn secureOver(allocator: Allocator, io: std.Io, stream: std.Io.net.Stream, t: Tls, quiet: Quiet) !*Secure {
+pub fn secureOver(allocator: Allocator, io: std.Io, stream: std.Io.net.Stream, t: Tls, quiet: Quiet, clock: Clock, until_ms: i64) !*Secure {
     const s = try allocator.create(Secure);
     errdefer allocator.destroy(s);
     const fd = stream.socket.handle;
-    s.input = .{ .fd = fd, .stop_fd = quiet.stop_fd, .silence_ms = quiet.silence_ms, .interface = .{ .vtable = &.{ .stream = SocketReader.stream }, .buffer = &s.in_buffer, .seek = 0, .end = 0 } };
+    s.input = .{ .fd = fd, .stop_fd = quiet.stop_fd, .silence_ms = quiet.silence_ms, .clock = clock, .until_ms = until_ms, .interface = .{ .vtable = &.{ .stream = SocketReader.stream }, .buffer = &s.in_buffer, .seek = 0, .end = 0 } };
     s.output = .init(fd, quiet.stop_fd, &s.out_buffer);
     s.poll = .{ .stream = stream };
     var entropy: [std.crypto.tls.Client.Options.entropy_len]u8 = undefined;
@@ -702,6 +704,21 @@ test "websocket client peer close mid-stream" {
     const echo = try test_peer.maskedFrame(testing.allocator, 0x88, 0, seq, "\x03\xf0");
     defer testing.allocator.free(echo);
     try test_peer.expectWritten(&driven.writer, &.{ test_peer.golden_request, echo });
+}
+
+test "a TLS connection's reader gives up at its deadline, however steadily the peer trickles" {
+    const pipe = try os.pipe2(.{ .NONBLOCK = true, .CLOEXEC = true });
+    defer os.closePipe(pipe);
+    try os.writeAll(pipe[1], "trickled");
+    var clock: test_peer.FakeClock = .{};
+    var byte: [1]u8 = undefined;
+    var in: SocketReader = .{ .fd = pipe[0], .stop_fd = -1, .silence_ms = 10_000, .clock = .init(&clock, test_peer.FakeClock.monoMs), .until_ms = clock.mono_ms + 60_000, .interface = .{ .vtable = &.{ .stream = SocketReader.stream }, .buffer = &byte, .seek = 0, .end = 0 } };
+    for ("trickle") |want| {
+        try testing.expectEqual(want, try in.interface.takeByte());
+        clock.mono_ms += 9_000;
+    }
+    try testing.expectError(error.ReadFailed, in.interface.takeByte());
+    try testing.expectEqual(error.ReadTimedOut, in.err.?);
 }
 
 test "a TLS connection's writer sends no more than the peer takes, and waiting for room ends as stalled at its limit, however little the peer takes meanwhile, and at once at its stop" {

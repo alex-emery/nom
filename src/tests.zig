@@ -6,6 +6,8 @@ test {
     _ = @import("log.zig");
     _ = @import("watch.zig");
     _ = @import("release.zig");
+    _ = @import("install.zig");
+    _ = @import("desk/signature.zig");
     _ = @import("desk/diagnostics.zig");
     _ = @import("desk/health.zig");
     _ = @import("rex/api.zig");

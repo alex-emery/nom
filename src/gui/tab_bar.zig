@@ -226,10 +226,10 @@ pub const TabBar = struct {
         if (c.gtk_widget_get_mapped(self.list) == 0) return null;
         if (key.kind == .session) return .{ .widget = self.session };
         const w = self.cells.get(key) orelse return null;
-        const width: f32 = @floatFromInt(c.gtk_widget_get_width(w.row));
+        const width: f64 = @floatFromInt(c.gtk_widget_get_width(w.row));
         const at = g.pointIn(w.row, .{ width / 2, 0 }, self.scroll) orelse return null;
         if (at[0] < 0 or at[0] > @as(f64, @floatFromInt(c.gtk_widget_get_width(self.scroll)))) return null;
-        return .{ .widget = w.row, .part = .{ 1 - close_from_end / width, 1 } };
+        return .{ .widget = w.row, .point = .{ width - close_from_end, @floatFromInt(c.gtk_widget_get_height(w.row)) } };
     }
 
     pub fn rowAt(self: *TabBar, x: f64, y: f64) ?*Tab {
@@ -264,9 +264,9 @@ pub const TabBar = struct {
         if (self.emit(.{ .lead = .{ .key = self.host_key orelse return, .anchor = self.lead.cell } })) _ = c.gtk_gesture_set_state(@ptrCast(press), c.GTK_EVENT_SEQUENCE_CLAIMED);
     }
 
-    fn sessionMenu(_: *c.GtkGestureClick, _: c.gint, _: f64, _: f64, data: ?*anyopaque) callconv(.c) void {
+    fn sessionMenu(press: *c.GtkGestureClick, _: c.gint, x: f64, y: f64, data: ?*anyopaque) callconv(.c) void {
         const self: *TabBar = @ptrCast(@alignCast(data));
-        _ = self.emit(.{ .menu = .{ .key = self.session_key orelse return, .anchor = self.session } });
+        _ = self.emit(.{ .menu = .{ .key = self.session_key orelse return, .at = .pressed(press, x, y) } });
     }
 
     fn released(_: *c.GtkGestureClick, _: c.gint, x: f64, y: f64, data: ?*anyopaque) callconv(.c) void {

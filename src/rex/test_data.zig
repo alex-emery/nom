@@ -240,6 +240,7 @@ pub const FakeRex = struct {
         \\waits*) echo '{"type":"login_wait","id":"1","step":"started","lines":["One."]}'; read -r _ ;;
         \\slow*) echo '{"type":"login_wait","id":"1","step":"started","lines":["One."]}'; /bin/sleep 0.5; echo '{"type":"ready","network":"unix","socket":"/nonexistent/nom-test/tunnel.sock"}'; read -r _ ;;
         \\asks*) echo '{"type":"prompt","id":"q\"7","kind":"secret","text":"word:","pid":3}'; read -r said; [ "$said" = '{"type":"answer","id":"q\"7","text":"a\"b"}' ] && echo '{"type":"exit","error_kind":"auth"}' ;;
+        \\drops*) echo '{"type":"prompt","id":"q","kind":"secret","text":"word:","pid":3}'; read -r _; echo '{"type":"exit","error_kind":"connect"}' ;;
         \\login*) echo '{"type":"exit","error_kind":"auth"}' ;;
         \\*) echo '{"type":"ready","network":"unix","socket":"/nonexistent/nom-test/tunnel.sock"}'; read -r _ ;;
         \\esac
@@ -322,6 +323,7 @@ pub fn awaitHeard(h: *host.Host, wake: [2]std.posix.fd_t, heard: *std.ArrayList(
                 .down => 'd',
                 else => '?',
             });
+            if (in == .question) if (in.question) |question| if (question.asked.why == .timed_out) try heard.append(testing.allocator, 't');
         }
     }
     try testing.expectEqualStrings(want, heard.items);

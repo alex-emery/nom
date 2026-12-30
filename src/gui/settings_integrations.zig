@@ -48,6 +48,7 @@ pub const Page = struct {
         c.gtk_box_append(@ptrCast(box), coding);
         c.gtk_box_append(@ptrCast(box), naming_section);
         c.gtk_widget_set_visible(naming_section, 0);
+        c.gtk_widget_set_visible(agents, 0);
         self.* = .{ .win = win, .box = box, .integrate = integrate, .update = update, .naming_section = naming_section, .naming = naming, .agents = agents, .cancel = c.g_cancellable_new().?, .arena = .init(win.alloc) };
         g.connect(integrate, "notify::active", &integrateToggled, self);
         g.connect(update, "clicked", &updateClicked, self);
@@ -132,6 +133,7 @@ pub const Page = struct {
         self.showHeld();
         c.gtk_widget_set_visible(self.update, @intFromBool(integrations.outdated(status)));
         c.gtk_list_box_remove_all(@ptrCast(self.agents));
+        c.gtk_widget_set_visible(self.agents, @intFromBool(status.harnesses.len > 0));
         var scratch = std.heap.ArenaAllocator.init(self.win.alloc);
         defer scratch.deinit();
         const a = scratch.allocator();

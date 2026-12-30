@@ -180,6 +180,7 @@ fn cardWidget(self: *Card) *c.GtkWidget {
     c.gtk_drawing_area_set_content_width(@ptrCast(self.area), 112);
     c.gtk_drawing_area_set_content_height(@ptrCast(self.area), 68);
     c.gtk_drawing_area_set_draw_func(@ptrCast(self.area), &drawCard, self, null);
+    c.gtk_widget_add_css_class(self.area, "nom-theme-card");
     self.button = c.gtk_button_new().?;
     c.gtk_widget_add_css_class(self.button, "flat");
     c.gtk_button_set_child(@ptrCast(self.button), self.area);
@@ -206,7 +207,7 @@ fn cardWidget(self: *Card) *c.GtkWidget {
     return cell;
 }
 
-fn drawCard(_: ?*c.GtkDrawingArea, cr: ?*c.cairo_t, width: c_int, height: c_int, data: ?*anyopaque) callconv(.c) void {
+fn drawCard(area: ?*c.GtkDrawingArea, cr: ?*c.cairo_t, width: c_int, height: c_int, data: ?*anyopaque) callconv(.c) void {
     const self: *Card = @ptrCast(@alignCast(data));
     const t = self.theme;
     const w: f64 = @floatFromInt(width);
@@ -237,7 +238,7 @@ fn drawCard(_: ?*c.GtkDrawingArea, cr: ?*c.cairo_t, width: c_int, height: c_int,
     roundRect(cr, 1, 1, w - 2, h - 2, 8);
     if (self.selected) {
         var accent: c.GdkRGBA = undefined;
-        accent = c.adw_style_manager_get_accent_color_rgba(c.adw_style_manager_get_default()).*;
+        c.gtk_widget_get_color(@ptrCast(area), &accent);
         c.cairo_set_source_rgba(cr, accent.red, accent.green, accent.blue, 1);
         c.cairo_set_line_width(cr, 3);
     } else {

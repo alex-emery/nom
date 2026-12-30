@@ -217,7 +217,7 @@ pub const Login = struct {
     }
 };
 
-pub const Question = struct { serial: u32, address: []const u8, asks: hosts.Asks, again: bool, text: []u8, told: bool = false };
+pub const Question = struct { serial: u32, address: []const u8, asks: hosts.Asks, why: ssh_tunnel.Why, asked_ns: u64, text: []u8, told: bool = false };
 
 fn plainLines(a: std.mem.Allocator, text: []const u8, blank_lines: enum { kept, dropped }) ![]u8 {
     const buf = try a.alloc(u8, text.len + 1);
@@ -398,13 +398,18 @@ pub const Method = struct {
 /// The methods rex runs one at a time in arrival order (rex's API reference, "Order of Requests").
 const ordered_methods = [_][]const u8{ "block.close", "block.event", "client.action", "client.key", "client.undo_close", "focus_history.reverse", "server.focus_history.reverse", "session.close_layer", "session.close_window", "session.detach_block", "session.disown_block", "session.float_block", "session.focus_block", "session.focus_direction", "session.focus_next_pane", "session.focus_next_window", "session.focus_previous_pane", "session.focus_previous_window", "session.focus_window", "session.move_block", "session.move_window", "session.new_layer", "session.new_split", "session.new_window", "session.own_block", "session.set_layer_state", "session.swap_blocks", "session.transfer_window", "session.zoom_block" };
 
-/// The monotonic clock in ns; tests pass their own.
 pub const Clock = struct {
     ctx: ?*anyopaque = null,
     func: *const fn (?*anyopaque) u64 = monotonic,
 
+    pub const asleep: Clock = .{ .func = boot };
+
     fn monotonic(_: ?*anyopaque) u64 {
         return os.monotonicNs();
+    }
+
+    fn boot(_: ?*anyopaque) u64 {
+        return os.bootNs();
     }
 };
 
@@ -817,7 +822,7 @@ pub const Host = struct {
         const kept = Login.newest(text);
         const address = self.link.line.tries[said.try_index].ssh;
         try self.store.added.add(a, self.listed_id);
-        self.question = .{ .serial = said.serial, .address = address, .asks = hosts.asksOf(said.asked.confirms, text, kept.len == text.len), .again = said.asked.again, .text = try a.dupe(u8, kept) };
+        self.question = .{ .serial = said.serial, .address = address, .asks = hosts.asksOf(said.asked.confirms, text, kept.len == text.len), .why = said.asked.why, .asked_ns = self.store.asleepNow(), .text = try a.dupe(u8, kept) };
         self.forgetReason();
     }
 
@@ -1138,6 +1143,7 @@ pub const Store = struct {
     dirty: bool = false,
     wake: rex.Wake,
     clock: Clock = .{},
+    asleep_clock: Clock = .asleep,
     /// The client label each hello carries, as rex keeps it.
     label: []u8 = &.{},
     recorded: []const shortcuts.Entry = &.{},
@@ -1184,6 +1190,10 @@ pub const Store = struct {
 
     pub fn now(self: *const Store) u64 {
         return self.clock.func(self.clock.ctx);
+    }
+
+    pub fn asleepNow(self: *const Store) u64 {
+        return self.asleep_clock.func(self.asleep_clock.ctx);
     }
 
     pub fn deinit(self: *Store) void {
@@ -1275,8 +1285,14 @@ pub const Store = struct {
         self.changed();
     }
 
+    pub fn askAgain(self: *Store, h: *Host) void {
+        h.endQuestion();
+        self.waits_changed.append(self.alloc, h) catch {};
+        self.retry(h);
+    }
+
     pub fn answer(self: *Store, h: *Host, serial: u32, text: ?[]const u8) void {
-        h.link.answer(serial, text);
+        h.link.answer(serial, text, if (h.question) |*held| hosts.stale(held, self.asleepNow()) else false);
         const held = h.question orelse return;
         if (held.serial != serial) return;
         h.endQuestion();
@@ -2593,7 +2609,9 @@ test "a hosts list drops each listed host it no longer names and keeps the windo
     store.apply(resting, started);
     store.apply(resting, .{ .down = .{ .reason = .ssh_login_unfinished, .since_wall_ms = 0, .failed = true } });
     try std.testing.expect(resting.login == null);
-    const question: rex.In = .{ .question = .{ .serial = 4, .try_index = 1, .asked = .{ .confirms = false, .again = true, .text = @constCast("Answer \x1b[1mthis:\n\n\u{3164}\u{2065}\u{fff0}\u{1d173} \nssh asks:\n\nPIN: ") } } };
+    var asleep: test_store.FakeNs = .{ .ns = 100 };
+    store.asleep_clock = .{ .ctx = &asleep, .func = test_store.FakeNs.read };
+    const question: rex.In = .{ .question = .{ .serial = 4, .try_index = 1, .asked = .{ .confirms = false, .why = .wrong_answer, .text = @constCast("Answer \x1b[1mthis:\n\n\u{3164}\u{2065}\u{fff0}\u{1d173} \nssh asks:\n\nPIN: ") } } };
     store.dirty = false;
     try std.testing.expect(!ssh_words.known());
     store.apply(ssh_words, question);
@@ -2604,7 +2622,8 @@ test "a hosts list drops each listed host it no longer names and keeps the windo
     try std.testing.expectEqualStrings("ssh://pi.4", ssh_words.question.?.address);
     try std.testing.expectEqual(.ssh, ssh_words.question.?.asks);
     try std.testing.expectEqualStrings("Answer [1mthis:\nssh asks:\nPIN:", ssh_words.question.?.text);
-    try std.testing.expect(ssh_words.question.?.again);
+    try std.testing.expectEqual(.wrong_answer, ssh_words.question.?.why);
+    try std.testing.expectEqual(@as(u64, 100), ssh_words.question.?.asked_ns);
     _ = ssh_words.link.line.retry_now.swap(false, .acq_rel);
     store.woke();
     try std.testing.expect(!ssh_words.link.line.retry_now.load(.acquire));
@@ -2618,6 +2637,28 @@ test "a hosts list drops each listed host it no longer names and keeps the windo
     try std.testing.expect(ssh_words.conn == .down);
     store.answer(ssh_words, 4, "aaa");
     try std.testing.expect(!ssh_words.conn.down.failed);
+    for ([_]struct { after: u64, given: ssh_tunnel.Reply }{
+        .{ .after = hosts.question_stale_after_ns - 1, .given = .answered },
+        .{ .after = hosts.question_stale_after_ns, .given = .answered_late },
+    }) |case| {
+        store.apply(ssh_words, question);
+        ssh_words.link.line.shared.lock().asked = 4;
+        ssh_words.link.line.shared.unlock();
+        asleep.ns += case.after;
+        store.answer(ssh_words, 4, "aaa");
+        const given = ssh_words.link.line.shared.lock().answer.given;
+        ssh_words.link.line.shared.unlock();
+        try std.testing.expectEqual(@as(?ssh_tunnel.Reply, case.given), given);
+    }
+    store.apply(ssh_words, question);
+    _ = ssh_words.link.line.retry_now.swap(false, .acq_rel);
+    _ = ssh_words.link.line.retry_refused.swap(false, .acq_rel);
+    store.waits_changed.clearRetainingCapacity();
+    store.askAgain(ssh_words);
+    try std.testing.expect(ssh_words.question == null);
+    try std.testing.expect(ssh_words.link.line.retry_now.load(.acquire));
+    try std.testing.expect(ssh_words.link.line.retry_refused.load(.acquire));
+    try std.testing.expectEqualSlices(*Host, &.{ssh_words}, store.waits_changed.items);
     store.apply(ssh_words, question);
     store.apply(ssh_words, .{ .question = null });
     try std.testing.expect(ssh_words.question == null);

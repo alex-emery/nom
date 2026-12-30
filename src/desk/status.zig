@@ -5,6 +5,7 @@ const store = @import("store.zig");
 const config = @import("config.zig");
 const prefs = @import("prefs.zig");
 const title = @import("title.zig");
+const layout = @import("layout.zig");
 const fixture = @import("fixture.zig");
 
 /// A block's program status: its most severe record's; with none, its OSC
@@ -109,6 +110,7 @@ pub fn tabStatus(h: *const store.Host, w: *const api.Window) TabStatus {
 
 pub const Key = struct { host: store.HostKey, block: api.BlockId };
 pub const TabKey = struct { host: store.HostKey, window: api.WindowId };
+pub const Front = struct { host: *const store.Host, window: *const api.Window };
 
 pub const Item = struct {
     host: *store.Host,
@@ -141,9 +143,10 @@ pub const Attention = struct {
     unseen: std.AutoHashMapUnmanaged(Key, void) = .empty,
     unread: std.AutoHashMapUnmanaged(TabKey, void) = .empty,
     muted: std.AutoHashMapUnmanaged(TabKey, void) = .empty,
-    /// Blocks that fell into idle and haven't been typed in since: Activity
+    /// Blocks that fell into idle and haven't been seen since: Activity
     /// lists their tabs while Include Idle Processes is off. Not kept.
     idle_fresh: std.AutoHashMapUnmanaged(Key, void) = .empty,
+    looked: ?TabKey = null,
     /// Hosts up and synced whose marks have been matched to their views
     /// since they came up, by handle.
     settled: std.AutoHashMapUnmanaged(store.HostHandle, void) = .empty,
@@ -174,8 +177,8 @@ pub const Attention = struct {
     }
 
     /// Follows the store: a block an event moved up into done, error or
-    /// blocked is unseen until a key in it, Mark as Read or a fall, and is
-    /// added to rises. The store lists each move as it applies the event, its
+    /// blocked is unseen until it is looked at, a key in it, Mark as Read or
+    /// a fall, and is added to rises. The store lists each move as it applies the event, its
     /// program_status answer being the baseline, so what a block reported
     /// before nom looked is no rise; this is the moves' one reader, and takes
     /// them. A mark a block already had stands while it attends.
@@ -215,6 +218,24 @@ pub const Attention = struct {
             }
         }
         if (changed) self.gen +%= 1;
+    }
+
+    pub fn look(self: *Attention, a: std.mem.Allocator, front: ?Front) !void {
+        const f = front orelse {
+            self.looked = null;
+            return;
+        };
+        const tab: TabKey = .{ .host = shown(f.host) orelse return, .window = f.window.window_id orelse return };
+        var went = !std.meta.eql(self.looked, tab) and self.unread.remove(tab);
+        self.looked = tab;
+        var arena = std.heap.ArenaAllocator.init(a);
+        defer arena.deinit();
+        for ((try layout.plan(arena.allocator(), f.window)).panes) |p| if (p.block.block_id) |id| {
+            const key: Key = .{ .host = tab.host, .block = id };
+            went = self.unseen.remove(key) or went;
+            _ = self.idle_fresh.remove(key);
+        };
+        if (went) self.gen +%= 1;
     }
 
     /// A host leaves the store: its marks wait for it by its key, and what
@@ -557,7 +578,7 @@ pub fn age(buf: []u8, now_ms: i64, then_ms: i64) []const u8 {
 
 const testing = std.testing;
 
-test "a rise marks a block unseen until a key, Mark as Read or a fall; unread and mute; the badge counts tabs; Activity lists panes, ranked, then newest first with those under a minute old in the tabs' order, Idle last; a host's marks wait out a reconnect and a restart, showing nowhere while it is down; only a change to a kept mark moves the generation" {
+test "a rise marks a block unseen until it is looked at, a key, Mark as Read or a fall; unread and mute; the badge counts tabs; Activity lists panes, ranked, then newest first with those under a minute old in the tabs' order, Idle last; a host's marks wait out a reconnect and a restart, showing nowhere while it is down; only a change to a kept mark moves the generation; looking at a tab of a host that is up sees the panes it draws, and clears its unread mark only on coming back to it" {
     var fx: fixture.Fixture = undefined;
     fx.init();
     defer fx.deinit();
@@ -831,6 +852,52 @@ test "a rise marks a block unseen until a key, Mark as Read or a fall; unread an
     _ = h.facts.remove(b[2]);
     try again.observe(ta, s, &rises);
     try testing.expect(!again.unseen.contains(.{ .host = h.key.?, .block = b[2] }));
+
+    const front = try layout.windowOf(arena, "", "", 0.5);
+    const zoomed = try layout.windowOf(arena, "", ",\"tiled_zoomed_block_id\":\"block:00000000-0000-0000-0000-000000000001\"", 0.5);
+    const minimized = try layout.windowOf(arena, ",\"state\":\"minimized\"", "", 0.5);
+    const looked_tab = tab(h, front.window_id.?);
+    const elsewhere: Front = .{ .host = h, .window = &windows[1] };
+    var seen: Attention = .{};
+    defer seen.deinit(ta);
+    for (b) |id| try seen.unseen.put(ta, .{ .host = h.key.?, .block = id }, {});
+    try seen.idle_fresh.put(ta, .{ .host = h.key.?, .block = b[0] }, {});
+
+    try seen.look(ta, .{ .host = h, .window = zoomed });
+    try testing.expect(!seen.unseen.contains(.{ .host = h.key.?, .block = b[0] }));
+    try testing.expect(!seen.idle_fresh.contains(.{ .host = h.key.?, .block = b[0] }));
+    try testing.expect(seen.unseen.contains(.{ .host = h.key.?, .block = b[1] }));
+    try testing.expect(!seen.unseen.contains(.{ .host = h.key.?, .block = b[3] }));
+    try seen.unseen.put(ta, .{ .host = h.key.?, .block = b[3] }, {});
+    gen = seen.gen;
+    try seen.look(ta, .{ .host = h, .window = minimized });
+    try testing.expect(seen.gen != gen);
+    try testing.expect(!seen.unseen.contains(.{ .host = h.key.?, .block = b[2] }));
+    try testing.expect(seen.unseen.contains(.{ .host = h.key.?, .block = b[3] }));
+
+    try seen.markUnread(ta, looked_tab);
+    try seen.look(ta, .{ .host = h, .window = front });
+    try testing.expect(seen.unread.contains(looked_tab));
+    h.conn = .connecting;
+    try seen.look(ta, .{ .host = h, .window = front });
+    h.conn = .up;
+    try seen.look(ta, .{ .host = h, .window = front });
+    try testing.expect(seen.unread.contains(looked_tab));
+    try seen.look(ta, elsewhere);
+    try seen.look(ta, .{ .host = h, .window = front });
+    try testing.expect(!seen.unread.contains(looked_tab));
+    try seen.markUnread(ta, looked_tab);
+    try seen.look(ta, null);
+    try testing.expect(seen.unread.contains(looked_tab));
+    h.conn = .connecting;
+    try seen.unseen.put(ta, .{ .host = h.key.?, .block = b[0] }, {});
+    try seen.look(ta, .{ .host = h, .window = front });
+    try testing.expect(seen.unread.contains(looked_tab));
+    try testing.expect(seen.unseen.contains(.{ .host = h.key.?, .block = b[0] }));
+    h.conn = .up;
+    try seen.look(ta, .{ .host = h, .window = front });
+    try testing.expect(!seen.unread.contains(looked_tab));
+    try testing.expect(!seen.unseen.contains(.{ .host = h.key.?, .block = b[0] }));
 }
 
 test "an Activity row speaks by the most severe state's record, a child before the root and the newest child, those under a minute old by id; it says its message, else a child's title, and nothing once done or idle" {

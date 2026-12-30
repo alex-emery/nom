@@ -1,4 +1,4 @@
-//! The GTK application: opens the desk's window on the given rex, pumps the store on wakes, holds the saver past the window's window-removed, and routes GLib's log records into nom's log.
+//! The GTK application: opens the desk's window on the given rex, pumps the store on wakes, holds the saver past the window's window-removed, starts an updated nom-gui in its own place once everything has ended, and routes GLib's log records into nom's log.
 const std = @import("std");
 const g = @import("gobject.zig");
 const c = g.c;
@@ -52,8 +52,20 @@ pub const App = struct {
 };
 
 var app_state: App = undefined;
+var relaunch: ?[:0]const u8 = null;
 
 pub fn main(init: std.process.Init) u8 {
+    const rc = run(init);
+    const file = relaunch orelse return rc;
+    _ = std.os.linux.close_range(3, std.math.maxInt(i32), .{ .UNSHARE = false, .CLOEXEC = true });
+    const err = std.os.linux.errno(std.os.linux.execve(file, @ptrCast(init.minimal.args.vector.ptr), init.minimal.environ.block.slice.ptr));
+    log.open();
+    defer log.global.close();
+    log.line(.main, "relaunch-failed", "err={t}", .{err});
+    return 1;
+}
+
+fn run(init: std.process.Init) u8 {
     // First open, last closed: the store's teardown joins host threads that log.
     log.open();
     defer log.global.close();
@@ -160,6 +172,7 @@ test "a GLib record goes to nom's log at its level, a message to stderr too, and
 fn windowRemoved(_: *c.GtkApplication, window: *c.GtkWindow, _: ?*anyopaque) callconv(.c) void {
     const w = app_state.window orelse return;
     if (@as(*c.GtkWindow, @ptrCast(w.window)) != window) return;
+    relaunch = w.relaunching;
     w.removed();
     app_state.window = null;
 }

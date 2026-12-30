@@ -16,6 +16,7 @@ const Rig = test_rig.Rig;
 const store_mod = @import("../desk/store.zig");
 const hosts = @import("../desk/hosts.zig");
 const rows = @import("../desk/rows.zig");
+const notify = @import("../desk/notify.zig");
 const Window = @import("window.zig").Window;
 const settings_hosts = @import("settings_hosts.zig");
 const proc = @import("child.zig");
@@ -25,6 +26,13 @@ const endpoint = @import("../rex/endpoint.zig");
 const ssh_tunnel = @import("../rex/ssh_tunnel.zig");
 const api = @import("../rex/api.zig");
 const release = @import("../release.zig");
+const install = @import("../install.zig");
+const signature = @import("../desk/signature.zig");
+const update = @import("../desk/update.zig");
+const test_install = @import("../test_install.zig");
+const Guarded = @import("../guarded.zig").Guarded;
+const settings_update = @import("settings_update.zig");
+const toasts_ui = @import("toasts.zig");
 const desktop_notification = @import("desktop_notification.zig");
 const fixture = @import("../desk/fixture.zig");
 const build_options = @import("build_options");
@@ -366,7 +374,7 @@ test "a login ssh waits on: its first two seconds show nothing but the row's spi
     try clickButton(pointer, win.toasts.rowOf(.{ .host_waiting = refused.handle }).?.buttons[0]);
     try rig.until(.{ .palette = .{ .win = win, .open = true } });
     try testing.expect(test_rig.says(win.palette.root, no_link));
-    try testing.expect(c.gtk_widget_get_visible(win.palette.scroller) == 0);
+    try testing.expect(c.gtk_widget_get_mapped(win.palette.scroller) == 0);
     try rig.keyboard().press("enter");
     try rig.keyboard().press("ctrl+shift+alt+c");
     try test_rig.framesPainted(win.window);
@@ -409,11 +417,11 @@ test "a login ssh waits on: its first two seconds show nothing but the row's spi
 const Asks = struct {
     h: *store_mod.Host,
     asks: ?hosts.Asks,
-    again: bool = false,
+    why: @FieldType(store_mod.Question, "why") = .first,
 
     fn reached(s: Asks) bool {
         const q = s.h.question orelse return s.asks == null;
-        return s.asks == q.asks and s.again == q.again;
+        return s.asks == q.asks and s.why == q.why;
     }
 };
 
@@ -527,10 +535,13 @@ const FieldHolds = struct {
     }
 };
 
-test "a question from ssh: no box opens by itself; the notice, the host's page and its row say what is wanted; the pill, the page's button and the notice's Answer open the box, whose field is masked; nothing typed isn't sent and too long an answer says so; Escape empties the field and leaves the question; an answer closes the box, reaches ssh whole and shows connecting; a wrong one brings the closed notice back; keys reach the terminal while the next question waits; Ctrl+Shift+. cancels, which waits for a Retry and says so; a host key is trusted only by picking its row, and the host comes up; a refusal after an answer shows the toast; a program's prompt, an agent's list and a server action's list or close question never cover the box, and an agent's split leaves it the keyboard; ssh giving up, a Retry, a disconnect and a removed host each close it mid-word, the rest and Return reach no pane, a prompt waits for that Return, and a click or a pane's shortcut gives the keyboard back; the secret is in no file, log, report, argv or environment, where a planted word is found" {
+test "a question from ssh: no box opens by itself; the notice, the host's page and its row say what is wanted; the pill, the page's button and the notice's Answer open the box, whose field is masked; nothing typed isn't sent and too long an answer says so; Escape empties the field and leaves the question; an answer closes the box, reaches ssh whole and shows connecting; a wrong one brings the closed notice back; keys reach the terminal while the next question waits; Ctrl+Shift+. cancels, which waits for a Retry and says so; a host key is trusted only by picking its row, and the host comes up; a refusal after an answer shows the toast; a program's prompt, an agent's list and a server action's list or close question never cover the box, and an agent's split leaves it the keyboard; ssh giving up, a Retry, a disconnect and a removed host each close it mid-word, the rest and Return reach no pane, a prompt waits for that Return, and a click or a pane's shortcut gives the keyboard back; the secret is in no file, log, report, argv or environment, where a planted word is found; a press on a question older than 90 s asks afresh and its box opens at the new question, but not once the person has done something else or that attempt has failed; a late answer ssh can't connect after says the login timed out, and a drop soon after an answer doesn't" {
     const rig = try Rig.openWith("", .{ .keyboard = true, .fresh_prefs = true });
     defer rig.close();
     const win = rig.win.?;
+    var asleep: test_store.FakeNs = .{ .ns = 1000 * std.time.ns_per_s };
+    rig.store.asleep_clock = .{ .ctx = &asleep, .func = test_store.FakeNs.read };
+    defer rig.store.asleep_clock = .asleep;
     const pointer = try test_pointer.Pointer.start(win.window);
     defer pointer.stop();
     try rig.until(.{ .hosts_read = rig.host() });
@@ -627,7 +638,7 @@ test "a question from ssh: no box opens by itself; the notice, the host's page a
     try expectPage(win, "Connecting to studio", "");
 
     try file.write("studio", asks_password ++ asks_password);
-    try test_pointer.spinUntilTimed(Asks{ .h = h, .asks = .password, .again = true }, Asks.reached);
+    try test_pointer.spinUntilTimed(Asks{ .h = h, .asks = .password, .why = .wrong_answer }, Asks.reached);
     _ = try rig.expectToast(notice, "studio", "That password didn\u{2019}t work.");
     try testing.expect(!win.palette.open);
     win.refresh();
@@ -802,6 +813,75 @@ test "a question from ssh: no box opens by itself; the notice, the host's page a
         try rig.keyboard().typeText(line[line.len - 2 ..]);
         try rig.until(.{ .drawn_has = .{ .term = term, .needle = line } });
     }
+
+    const asks_den = "ask \"me@den.invalid's password: \"\n";
+    var den_file: LoginFile = .{};
+    try den_file.write("den", asks_den);
+    defer den_file.remove();
+    defer runtime.deleteFile(os.io(), "ssh-answers-den") catch {};
+    const den = try listSsh(rig, "den", "ssh://me@den.invalid");
+    var den_listed = try Listed.init(den);
+    defer den_listed.remove(rig);
+    const den_notice: @import("../desk/toasts.zig").Key = .{ .host_waiting = den.handle };
+    try test_pointer.spinUntilTimed(Asks{ .h = den, .asks = .password }, Asks.reached);
+    for ([_]enum { waited, from_box, clicked, typed, notified, covered, failed }{ .waited, .from_box, .clicked, .typed, .notified, .covered, .failed }) |meanwhile| {
+        errdefer std.debug.print("a press on a stale question, then {t}\n", .{meanwhile});
+        _ = try rig.expectToast(den_notice, "den", "Waiting for a password");
+        const stale_serial = den.question.?.serial;
+        try den_file.write("den", if (meanwhile == .failed) "refuse\n" else "");
+        asleep.ns += hosts.question_stale_after_ns;
+        if (meanwhile == .from_box) win.run(.{ .action = .tab_rename });
+        try clickButton(pointer, win.toasts.rowOf(den_notice).?.buttons[0]);
+        try test_pointer.spinUntil(PressTaken{ .win = win, .h = den }, PressTaken.reached);
+        try testing.expect(!win.palette.open);
+        switch (meanwhile) {
+            .waited, .from_box => {},
+            .clicked => try pointer.click(term.area),
+            .typed => try rig.keyboard().typeText("a"),
+            .notified => {
+                var target: [320]u8 = undefined;
+                c.g_action_group_activate_action(@ptrCast(rig.app.?), "focus-block", c.g_variant_new_string(notify.target(&target, rig.host(), (try test_rig.Block.of(rig, term)).block).?));
+            },
+            .covered => try rig.raisePrompt(),
+            .failed => {
+                try rig.until(.{ .host_failed = den });
+                win.store.retry(den);
+            },
+        }
+        try den_file.write("den", asks_den);
+        try test_pointer.spinUntilTimed(AsksAnew{ .h = den, .after = stale_serial }, AsksAnew.reached);
+        try test_rig.framesPainted(win.window);
+        const opens = meanwhile == .waited or meanwhile == .from_box;
+        try testing.expectEqual(opens, win.palette.open and win.palette.asking == .host_question);
+        if (opens) {
+            try testing.expect(test_rig.says(win.palette.root, "Sign in to den as me."));
+            try testing.expect(holdsKeyboard(win, win.palette.root));
+            win.palette.close();
+        }
+        if (meanwhile == .covered) {
+            try testing.expect(win.prompt != null);
+            try rig.keyboard().press("escape");
+            try rig.until(.{ .palette = .{ .win = win, .open = false } });
+        }
+    }
+
+    for ([_]struct { waited_ns: u64, why: @FieldType(store_mod.Question, "why"), notice: []const u8 }{
+        .{ .waited_ns = hosts.question_stale_after_ns, .why = .timed_out, .notice = "The login timed out. Enter the password again." },
+        .{ .waited_ns = 0, .why = .first, .notice = "Waiting for a password" },
+    }) |late| {
+        errdefer std.debug.print("answered {d} ns after it was asked\n", .{late.waited_ns});
+        const answered_serial = den.question.?.serial;
+        try clickButton(pointer, win.toasts.rowOf(den_notice).?.buttons[0]);
+        try rig.until(.{ .palette = .{ .win = win, .open = true } });
+        try den_file.write("den", asks_den ++ "close\n");
+        asleep.ns += late.waited_ns;
+        try typeSecret(rig, wrong);
+        try rig.keyboard().press("enter");
+        try test_pointer.spinUntilTimed(AsksAnew{ .h = den, .after = answered_serial }, AsksAnew.reached);
+        try testing.expectEqual(late.why, den.question.?.why);
+        _ = try rig.expectToast(den_notice, "den", late.notice);
+        try testing.expect(!win.palette.open);
+    }
 }
 
 const asks_trust = "ask \"The authenticity of host 'studio.invalid (192.0.2.7)' can't be established.\\nED25519 key fingerprint is: SHA256:AAAAexampleexampleexampleexampleexampleexam\\nThis key is not known by any other names.\\nAre you sure you want to continue connecting (yes/no/[fingerprint])? \"\n";
@@ -879,6 +959,15 @@ const ShowsHost = struct {
             .host_login => |handle| handle == s.h.handle,
             else => false,
         };
+    }
+};
+
+const PressTaken = struct {
+    win: *Window,
+    h: *store_mod.Host,
+
+    fn reached(s: PressTaken) bool {
+        return s.h.question == null or s.win.palette.open and s.win.palette.asking == .host_question;
     }
 };
 
@@ -1246,17 +1335,84 @@ const Draining = struct {
 
 const ReleasePage = struct {
     server: std.Io.net.Server,
-    answers: []const []const u8,
+    proxy: Proxy,
+    serving: std.Thread,
+    answers: Guarded([]const Answer) = .{ .value = &.{} },
+    held: std.atomic.Value(bool) = .init(false),
+    hung_up: std.atomic.Value(bool) = .init(false),
+    gate: [2]c_int,
+    newest: [96]u8 = undefined,
+    feed: [64]u8 = undefined,
     request: [512]u8 = undefined,
     len: usize = 0,
 
-    fn serve(self: *ReleasePage) void {
-        for (self.answers) |bytes| self.answer(bytes) catch return;
+    const Answer = struct { bytes: []const u8, rest: []const u8 = "" };
+
+    fn start(self: *ReleasePage) !void {
+        const loopback = try std.Io.net.IpAddress.parseIp4("127.0.0.1", 0);
+        self.* = .{ .server = try loopback.listen(os.io(), .{}), .proxy = undefined, .serving = undefined, .gate = try os.pipe2(.{ .NONBLOCK = true, .CLOEXEC = true }) };
+        var target: [32]u8 = undefined;
+        self.proxy = try Proxy.start("tls_proxy.py", &.{ try env("NOM_GUI_TEST_TLS_CERT"), try env("NOM_GUI_TEST_TLS_KEY"), try std.fmt.bufPrintSentinel(&target, "127.0.0.1:{d}", .{self.server.socket.address.getPort()}, 0) });
+        self.serving = try std.Thread.spawn(.{}, serve, .{self});
     }
 
-    fn answer(self: *ReleasePage, bytes: []const u8) !void {
+    fn stop(self: *ReleasePage) void {
+        (std.Io.net.Stream{ .socket = self.server.socket }).shutdown(os.io(), .both) catch {};
+        self.serving.join();
+        self.proxy.helper.stop();
+        os.closePipe(self.gate);
+        self.server.deinit(os.io());
+    }
+
+    fn url(self: *const ReleasePage, buf: []u8, path: []const u8) ![]u8 {
+        return std.fmt.bufPrint(buf, "https://localhost:{d}{s}", .{ self.proxy.port, path });
+    }
+
+    fn finds(self: *ReleasePage, win: *Window, from: install.From) !void {
+        const Releases = test_rig.Releases;
+        Releases.serve(win, "0.0.9");
+        Releases.newest = try self.url(&self.newest, "/o/nom/releases/tag/v0.0.10");
+        Releases.from = from;
+        win.update.feed = try self.url(&self.feed, "/o/nom/releases/latest");
+        win.update_from = from;
+        win.checkUpdate();
+        try test_pointer.spinUntil(Releases.Answered{ .win = win, .n = 1 }, Releases.Answered.reached);
+    }
+
+    fn answersWith(self: *ReleasePage, answers: []const Answer) void {
+        self.held.store(false, .release);
+        self.hung_up.store(false, .release);
+        self.answers.lock().* = answers;
+        self.answers.unlock();
+    }
+
+    fn holds(self: *ReleasePage) bool {
+        return self.held.load(.acquire);
+    }
+
+    fn hungUpOn(self: *ReleasePage) bool {
+        return self.hung_up.load(.acquire);
+    }
+
+    fn asked(self: *ReleasePage) bool {
+        defer self.answers.unlock();
+        return self.answers.lock().len == 0;
+    }
+
+    fn next(self: *ReleasePage) Answer {
+        const left = self.answers.lock();
+        defer self.answers.unlock();
+        if (left.len == 0) return .{ .bytes = "" };
+        defer left.* = left.*[1..];
+        return left.*[0];
+    }
+
+    fn serve(self: *ReleasePage) void {
+        while (self.server.accept(os.io())) |stream| self.answer(stream) catch {} else |_| {}
+    }
+
+    fn answer(self: *ReleasePage, stream: std.Io.net.Stream) !void {
         const io = os.io();
-        const stream = try self.server.accept(io);
         defer stream.close(io);
         var in_buf: [512]u8 = undefined;
         var in = stream.reader(io, &in_buf);
@@ -1268,34 +1424,233 @@ const ReleasePage = struct {
             self.len += line.len;
             if (std.mem.eql(u8, line, "\r\n")) break;
         }
+        const said = self.next();
         var out = stream.writer(io, &.{});
-        try out.interface.writeAll(bytes);
+        try out.interface.writeAll(said.bytes);
+        if (said.rest.len == 0) return;
+        self.held.store(true, .release);
+        var fds = [_]std.posix.pollfd{ .{ .fd = self.gate[0], .events = std.posix.POLL.IN, .revents = 0 }, .{ .fd = stream.socket.handle, .events = std.posix.POLL.IN, .revents = 0 } };
+        _ = try os.wait(&fds, 5000);
+        self.hung_up.store(fds[1].revents != 0, .release);
+        if (fds[0].revents == 0) return;
+        os.drain(self.gate);
+        try out.interface.writeAll(said.rest);
     }
 };
 
-const long_head = "HTTP/1.1 302 Found\r\nSet-Cookie: " ++ @as([17_000]u8, @splat('a')) ++ "\r\nLocation: " ++ fixture.release_newest ++ "\r\nContent-Length: 1024\r\n\r\n" ++ @as([1024]u8, @splat('b'));
+fn withCookie(comptime len: usize) []const u8 {
+    return "HTTP/1.1 302 Found\r\nSet-Cookie: " ++ @as([len]u8, @splat('a')) ++ "\r\nLocation: " ++ fixture.release_newest ++ "\r\nContent-Length: 1024\r\n\r\n" ++ @as([1024]u8, @splat('b'));
+}
 
-test "the release check's GET goes over TLS with its request line, Host, nom's User-Agent and Connection: close, nothing else, reads back the redirect's Location, and refuses a head longer than a TLS record" {
-    const io = os.io();
-    const loopback = try std.Io.net.IpAddress.parseIp4("127.0.0.1", 0);
-    var page: ReleasePage = .{ .server = try loopback.listen(io, .{}), .answers = &.{ "HTTP/1.1 302 Found\r\nLocation: " ++ fixture.release_newest ++ "\r\nContent-Length: 0\r\n\r\n", long_head } };
-    defer page.server.deinit(io);
-    var target: [32]u8 = undefined;
-    const proxy = try Proxy.start("tls_proxy.py", &.{ try env("NOM_GUI_TEST_TLS_CERT"), try env("NOM_GUI_TEST_TLS_KEY"), try std.fmt.bufPrintSentinel(&target, "127.0.0.1:{d}", .{page.server.socket.address.getPort()}, 0) });
-    defer proxy.helper.stop();
+fn movedTo(comptime location: []const u8) []const u8 {
+    return "HTTP/1.1 302 Found\r\nLocation: " ++ location ++ "\r\nContent-Length: 0\r\n\r\n";
+}
+
+test "the release check's GET goes over TLS with its request line, Host, nom's User-Agent and Connection: close, nothing else, reads back the redirect's Location from a head of two TLS records, and refuses a head over 32 KB and one that isn't whole in time" {
+    var page: ReleasePage = undefined;
+    try page.start();
+    defer page.stop();
+    page.answersWith(&.{ .{ .bytes = withCookie(20_000) }, .{ .bytes = withCookie(33_000) }, .{ .bytes = "HTTP/1.1 302 Found\r\n", .rest = "\r\n" } });
     var feed: [64]u8 = undefined;
-    const url = try std.fmt.bufPrint(&feed, "https://localhost:{d}/o/nom/releases/latest", .{proxy.port});
-    const serving = try std.Thread.spawn(.{}, ReleasePage.serve, .{&page});
-    const found = release.redirect(testing.allocator, url);
+    const url = try page.url(&feed, "/o/nom/releases/latest");
+    const found = release.redirect(testing.allocator, url, release.page_ms);
     defer if (found) |location| testing.allocator.free(location) else |_| {};
-    const too_long = release.redirect(testing.allocator, url);
+    const too_long = release.redirect(testing.allocator, url, release.page_ms);
     defer if (too_long) |location| testing.allocator.free(location) else |_| {};
-    (std.Io.net.Stream{ .socket = page.server.socket }).shutdown(io, .both) catch {};
-    serving.join();
+    const too_slow = release.redirect(testing.allocator, url, 1000);
+    defer if (too_slow) |location| testing.allocator.free(location) else |_| {};
     var want: [160]u8 = undefined;
-    try testing.expectEqualStrings(try std.fmt.bufPrint(&want, "GET /o/nom/releases/latest HTTP/1.1\r\nHost: localhost:{d}\r\nUser-Agent: nom/{s}\r\nConnection: close\r\n\r\n", .{ proxy.port, build_options.version }), page.request[0..page.len]);
+    try testing.expectEqualStrings(try std.fmt.bufPrint(&want, "GET /o/nom/releases/latest HTTP/1.1\r\nHost: localhost:{d}\r\nUser-Agent: nom/{s}\r\nConnection: close\r\n\r\n", .{ page.proxy.port, build_options.version }), page.request[0..page.len]);
     try testing.expectEqualStrings(fixture.release_newest, try found);
     try testing.expectError(error.HttpHeadersOversize, too_long);
+    try testing.expectError(error.ReadTimedOut, too_slow);
+}
+
+const Stepped = struct {
+    win: *Window,
+    page: *ReleasePage,
+    step: update.Step,
+
+    fn reached(s: Stepped) bool {
+        return s.page.asked() and s.win.update.step == s.step;
+    }
+};
+
+fn toastGone(win: *Window) bool {
+    return test_rig.toastOf(win, .update) == null;
+}
+
+fn toastShown(win: *Window, title: []const u8, name: []const u8) !*toasts_ui.Row {
+    try testing.expectEqualStrings(title, test_rig.toastOf(win, .update).?.title);
+    const row = win.toasts.rowOf(.update).?;
+    try test_rig.framesRest(win);
+    try test_rig.Pixels.save(row.root, name);
+    return row;
+}
+
+fn signatureOf(pair: signature.KeyPair, script: []const u8) !ReleasePage.Answer {
+    var digest: signature.Digest = undefined;
+    signature.Sha256.hash(script, &digest, .{});
+    return .{ .bytes = try std.mem.concat(testing.allocator, u8, &.{ "HTTP/1.1 200 OK\r\nContent-Length: 64\r\n\r\n", &try signature.sign(pair, "0.0.10", digest) }) };
+}
+
+const VersionRow = struct {
+    title: []const u8 = "nom 0.0.9 → 0.0.10",
+    failure: []const u8 = "",
+    status: []const u8 = "Last checked 07:12",
+    button: []const u8,
+    enabled: bool = true,
+    accent: bool = true,
+    views: bool = true,
+
+    fn expect(want: VersionRow, row: *const settings_update.Row, name: []const u8) !void {
+        try testing.expectEqualStrings(want.title, std.mem.span(c.gtk_label_get_text(@ptrCast(row.title))));
+        try testing.expectEqualStrings(want.failure, std.mem.span(c.gtk_label_get_text(@ptrCast(row.failure))));
+        try testing.expectEqualStrings(want.status, std.mem.span(c.gtk_label_get_text(@ptrCast(row.status))));
+        try testing.expectEqualStrings(want.button, std.mem.span(c.gtk_button_get_label(@ptrCast(row.button))));
+        try testing.expectEqual(want.enabled, c.gtk_widget_get_sensitive(row.button) != 0);
+        try testing.expectEqual(want.accent, c.gtk_widget_has_css_class(row.button, "suggested-action") != 0);
+        try testing.expectEqual(want.views, c.gtk_widget_get_visible(row.view) != 0);
+        try test_rig.framesPainted(row.row);
+        try test_rig.Pixels.save(row.row, name);
+    }
+};
+
+test "Update downloads the found release over TLS and puts it in nom's place, following a redirect: the toast's Cancel, during a hung start check too, and closing the window stop it, closing the toast doesn't, a file that isn't whole, isn't signed or comes from anywhere but https is refused with nom's own file as it was and nothing beside it, Try Again asks again, and Relaunch closes the window with the new file to start; a nom that can't replace its file, from the start or since another took its place, offers View Release as before" {
+    const file = "/o/nom/releases/download/v0.0.10/nom-gui-v0.0.10-linux-x86_64";
+    const script = "#!/bin/sh\necho 0.0.10\n";
+    const head = std.fmt.comptimePrint("HTTP/1.1 200 OK\r\nContent-Length: {d}\r\n\r\n", .{script.len});
+    var running: test_install.Running = undefined;
+    try running.init();
+    defer running.deinit();
+    var page: ReleasePage = undefined;
+    try page.start();
+    defer page.stop();
+    const signed = try signatureOf(running.pair, script);
+    defer testing.allocator.free(signed.bytes);
+    const hangs = try std.fmt.allocPrint(testing.allocator, "#!/bin/sh\n: > '{s}/ran'\nexec sleep 60\n", .{running.folder});
+    defer testing.allocator.free(hangs);
+    const hung_signed = try signatureOf(running.pair, hangs);
+    defer testing.allocator.free(hung_signed.bytes);
+    const hung: ReleasePage.Answer = .{ .bytes = try std.fmt.allocPrint(testing.allocator, "HTTP/1.1 200 OK\r\nContent-Length: {d}\r\n\r\n{s}", .{ hangs.len, hangs }) };
+    defer testing.allocator.free(hung.bytes);
+    const slow: ReleasePage.Answer = .{ .bytes = head ++ script[0..10], .rest = script[10..] };
+    const moved: ReleasePage.Answer = .{ .bytes = movedTo("/assets/nom-gui?sig=a%2Fb&x=1") };
+    const missing: ReleasePage.Answer = .{ .bytes = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n" };
+
+    {
+        const quitting = try Rig.openWith("", .{});
+        defer quitting.close();
+        try page.finds(quitting.win.?, running.from());
+        page.answersWith(&.{ signed, slow });
+        quitting.win.?.updateButton(update.install);
+        try test_pointer.spinUntil(&page, ReleasePage.holds);
+        quitting.closeWindow();
+        try testing.expect(quitting.windowGone());
+        try test_pointer.spinUntilTimed(&page, ReleasePage.hungUpOn);
+        try testing.expectEqual(@as(?[:0]const u8, null), quitting.relaunching);
+        try running.holds(running.was, &.{});
+    }
+
+    const rig = try Rig.openWith("", .{});
+    defer rig.close();
+    const win = rig.win.?;
+    try page.finds(win, .{});
+    _ = try toastShown(win, "nom 0.0.10 is available", "toast-e.png");
+    try page.finds(win, running.from());
+    _ = try toastShown(win, "nom 0.0.10 is available", "toast-a.png");
+
+    {
+        const pointer = try test_pointer.Pointer.start(win.window);
+        defer pointer.stop();
+        page.answersWith(&.{ signed, slow });
+        try pointer.click(win.toasts.rowOf(.update).?.buttons[0]);
+        try test_pointer.spinUntil(&page, ReleasePage.holds);
+        const toast = try toastShown(win, "Downloading nom 0.0.10", "toast-b.png");
+        try testing.expectEqualStrings("GET " ++ file ++ " HTTP/1.1", page.request[0..std.mem.indexOfScalar(u8, &page.request, '\r').?]);
+        try pointer.click(toast.buttons[0]);
+        try test_pointer.spinUntil(Stepped{ .win = win, .page = &page, .step = .none }, Stepped.reached);
+        try testing.expect(toastGone(win));
+        try running.holds(running.was, &.{});
+
+        page.answersWith(&.{missing});
+        win.updateButton(update.install);
+        try test_pointer.spinUntil(Stepped{ .win = win, .page = &page, .step = .failed }, Stepped.reached);
+        const failed = try toastShown(win, "Couldn't update nom", "toast-d.png");
+        page.answersWith(&.{ hung_signed, hung });
+        try pointer.click(failed.buttons[0]);
+        try test_pointer.spinUntilTimed(&running, test_install.Running.ran);
+        win.updateButton(update.cancel);
+        try test_pointer.spinUntil(Stepped{ .win = win, .page = &page, .step = .none }, Stepped.reached);
+        try running.holds(running.was, &.{"ran"});
+        try running.tmp.dir.deleteFile(os.io(), "ran");
+    }
+
+    try rig.until(.{ .host_up = rig.host() });
+    win.run(.{ .action = .settings });
+    const pointer = try test_pointer.Pointer.start(win.settings.?.window);
+    defer pointer.stop();
+    const row = win.settings.?.update_row.?;
+    try (VersionRow{ .button = "Update" }).expect(row, "row-b.png");
+    for ([_]struct { answers: []const ReleasePage.Answer, err: []const u8, step: update.Step = .failed, shut: bool = false, file_ms: i64 = release.file_ms }{
+        .{ .answers = &.{ signed, .{ .bytes = head ++ script[0..10] } }, .err = "TlsConnectionTruncated" },
+        .{ .answers = &.{ signed, .{ .bytes = std.fmt.comptimePrint("HTTP/1.1 200 OK\r\nContent-Length: {d}\r\n\r\n", .{signature.most_bytes + 1}) } }, .err = "TooLarge" },
+        .{ .answers = &.{.{ .bytes = "HTTP/1.1 200 OK\r\nContent-Length: 65\r\n\r\n" ++ @as([65]u8, @splat('a')) }}, .err = "TooLarge" },
+        .{ .answers = &.{ signed, .{ .bytes = movedTo("http://localhost/nom-gui") } }, .err = "NotHttps" },
+        .{ .answers = &@as([6]ReleasePage.Answer, @splat(moved)), .err = "TooManyRedirects" },
+        .{ .answers = &.{signed}, .err = "AccessDenied", .shut = true },
+        .{ .answers = &.{ signed, slow }, .err = "ReadTimedOut", .file_ms = 1000 },
+        .{ .answers = &.{ signed, .{ .bytes = head ++ "#!/bin/sh\necho 0.0.11\n" } }, .err = "WrongSignature", .step = .unverified },
+    }) |case| {
+        errdefer std.debug.print("case {s}\n", .{case.err});
+        var line: [64]u8 = undefined;
+        const logged = try std.fmt.bufPrint(&line, "install-failed err={s}", .{case.err});
+        const before = try test_rig.logCount(logged);
+        if (case.shut) try running.tmp.dir.setPermissions(os.io(), .fromMode(0o500));
+        page.answersWith(case.answers);
+        win.update_from.file_ms = case.file_ms;
+        try pointer.click(row.button);
+        const ended = test_pointer.spinUntil(Stepped{ .win = win, .page = &page, .step = case.step }, Stepped.reached);
+        if (case.shut) try running.tmp.dir.setPermissions(os.io(), .fromMode(0o700));
+        try ended;
+        try testing.expectEqual(before + 1, try test_rig.logCount(logged));
+        try running.holds(running.was, &.{});
+        try testing.expectEqualStrings("Couldn't update nom", test_rig.toastOf(win, .update).?.title);
+        if (case.step == .failed) try (VersionRow{ .button = "Try Again", .accent = false, .failure = "Couldn't update." }).expect(row, "row-e.png");
+    }
+    try (VersionRow{ .button = "Try Again", .accent = false, .failure = "The download couldn't be verified." }).expect(row, "row-f.png");
+
+    {
+        var other: test_install.Running = undefined;
+        try other.init();
+        defer other.deinit();
+        try page.finds(win, other.from());
+        try other.replace();
+        try pointer.click(row.button);
+        try test_pointer.spinUntil(win, toastGone);
+        try (VersionRow{ .button = "Check Now", .accent = false }).expect(row, "row-g-replaced.png");
+        try other.holds(other.was, &.{});
+    }
+
+    try page.finds(win, running.from());
+    page.answersWith(&.{ signed, moved, slow });
+    try pointer.click(row.button);
+    try test_pointer.spinUntil(&page, ReleasePage.holds);
+    try testing.expect(std.mem.startsWith(u8, &page.request, "GET /assets/nom-gui?sig=a%2Fb&x=1 HTTP/1.1\r\n"));
+    try (VersionRow{ .button = "Update", .enabled = false, .status = "Downloading…" }).expect(row, "row-c.png");
+    win.run(.{ .action = .notice_dismiss });
+    try testing.expect(toastGone(win));
+    try testing.expectEqual(update.Step.downloading, win.update.step);
+    os.poke(page.gate);
+    try test_pointer.spinUntil(Stepped{ .win = win, .page = &page, .step = .ready }, Stepped.reached);
+    _ = try toastShown(win, "nom 0.0.10 is ready", "toast-c.png");
+    try running.holds(script, &.{});
+    win.run(.{ .action = .notice_dismiss });
+    try testing.expect(toastGone(win));
+    try (VersionRow{ .button = "Relaunch", .status = "Relaunch to finish updating.", .views = false }).expect(row, "row-d.png");
+    try pointer.click(row.button);
+    try test_pointer.spinUntil(rig, Rig.windowGone);
+    try testing.expectEqualStrings(running.path, rig.relaunching.?);
 }
 
 const Notified = struct {

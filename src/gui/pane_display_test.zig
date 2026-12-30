@@ -1,4 +1,4 @@
-//! The pane's window tests on the launcher's throwaway rex: a pane's path to its first frame in nom.log, the stats overlay and Check Pane, a second host's panes and Go to Session and Next Session from another client, which request a tab's blocks and take nothing, a program's clipboard read asks in its pane and answers no host that has gone, Navigate Back and Forward, block characters meet with no seam, the wheel, a finger scroll and a drag reach a program, a finger scrolls history by its pixels, typing and a paste bring a scrolled view back to the bottom, a drag selects into PRIMARY and with copy-on-select the clipboard, ctrl over a link underlines it and a ctrl+click opens it, asks first or refuses a file here, focus reports reach it as its pane loses and takes the keyboard, a split's shell starts in its source pane's directory and new terminals take the default folder and the startup command, Autobalance evens the window's splits and other clients' and keeps a dragged divider, a pane dropped by its move handle and sent to a new tab, a tab's move into the shown one refused at each step, a float moves by its header, resizes by its edge and comes to the front on a press, and Minimize All leaves chips at the bottom right, a pane header's Split Down splits its pane and its Close on an unfocused float only focuses it, an edit to config.toml applies and its theme reaches programs, a full-screen program's colours fill the padding until fill is off while its header keeps the theme's background or takes the one the program sets, freeing no style in GTK's paint when its session shows again, its problems, init.lua's and Reload Config's answer show in toasts, Copy Config File Path, Copy Version Info and Copy Debug Info, Switch Appearance Mode and Tint, Import Theme File and its chooser, programs get nom's colours while another owner's never draw, and a pane sized by another client says so until a press takes it, the Exited badge, the pane pill, Find's bar with its count and steps, and a program status report marks its tab until a key, notifies only in the background and its mark outlives the window, copy mode's pill, keys and yank, Insert Path's list, typed path and recent paths and Go to Directory's folders, Preview File's viewer and notices, the pane header's reveal, Pane Style Compact, the highlight and Animation Style, a tab's panes sliding to their new places, the sidebar's fade, Focus Follows Mouse, a chip dragged to a corner, and a pane dragged by its move handle or with Alt from anywhere in it: the five zones, the label, the swap and what ends the drag with nothing moved.
+//! The pane's window tests on the launcher's throwaway rex: a pane's path to its first frame in nom.log, the stats overlay and Check Pane, a second host's panes and Go to Session and Next Session from another client, which request a tab's blocks and take nothing, a program's clipboard read asks in its pane and answers no host that has gone, Navigate Back and Forward, block characters meet with no seam, the wheel, a finger scroll and a drag reach a program, a finger scrolls history by its pixels, typing and a paste bring a scrolled view back to the bottom, a drag selects into PRIMARY and with copy-on-select the clipboard, ctrl over a link underlines it and a ctrl+click opens it, asks first or refuses a file here, focus reports reach it as its pane loses and takes the keyboard, a split's shell starts in its source pane's directory and new terminals take the default folder and the startup command, Autobalance evens the window's splits and other clients' and keeps a dragged divider, a pane dropped by its move handle and sent to a new tab, a tab's move into the shown one refused at each step, a float moves by its header, resizes by its edge and comes to the front on a press, and Minimize All leaves chips at the bottom right, a pane header's Split Down splits its pane and its Close on an unfocused float only focuses it, an edit to config.toml applies and its theme reaches programs, a full-screen program's colours fill the padding until fill is off while its header keeps the theme's background or takes the one the program sets, freeing no style in GTK's paint when its session shows again, its problems, init.lua's and Reload Config's answer show in toasts, Copy Config File Path, Copy Version Info and Copy Debug Info, Switch Appearance Mode and Tint, Import Theme File and its chooser, programs get nom's colours while another owner's never draw, and a pane sized by another client says so until a press takes it, the Exited badge, the pane pill, Find's bar with its count and steps, and a program status report marks its tab until it is looked at, notifies only in the background and its mark outlives the window, copy mode's pill, keys and yank, Insert Path's list, typed path and recent paths and Go to Directory's folders, Preview File's viewer and notices, the pane header's reveal, Pane Style Compact, the highlight and Animation Style, a tab's panes sliding to their new places, the sidebar's fade, Focus Follows Mouse, a chip dragged to a corner, and a pane dragged by its move handle or with Alt from anywhere in it: the five zones, the label, the swap and what ends the drag with nothing moved.
 const std = @import("std");
 const os = @import("../os.zig");
 const c = @import("gobject.zig").c;
@@ -4327,7 +4327,7 @@ const StatusKnown = struct {
     }
 };
 
-test "a done report in a tab not shown marks it unseen and posts one notification while nom is in the background; showing it keeps the mark, as does Alt held and let go, a key clears it; in front a report posts none; the marks outlive the window; a new window on the same rex requests its shown tab's block" {
+test "a done tab's dot stays while nom is in the background, shown or not, and goes once its tab is shown with the window active, withdrawing its notification; a rise in the tab in front marks nothing, a blocked dot stays; Mark as Unread on the shown tab sticks until the person comes back to it or types; the marks outlive the window, and a new window clears its shown tab's once active, requesting its block" {
     // prefs.json outlives the first window for the second.
     Rig.removePrefs();
     defer Rig.removePrefs();
@@ -4335,12 +4335,14 @@ test "a done report in a tab not shown marks it unseen and posts one notificatio
     defer rig.close();
     const first = try Block.of(rig, try rig.newSession());
     const second = try rig.newTab(first, &.{});
+    const win = rig.win.?;
     try (DotIs{ .rig = rig, .tab = first.tab, .want = "none" }).wait();
 
     // In the background (no keyboard, so no window is active), a done
     // report in the tab not shown marks it, and posts one notification.
-    try testing.expect(c.gtk_window_is_active(@ptrCast(rig.win.?.window)) == 0);
+    try testing.expect(c.gtk_window_is_active(@ptrCast(win.window)) == 0);
     const posted = desktop_notification.posted;
+    const withdrawn = desktop_notification.withdrawn;
     const heard = sound.played;
     first.report(rig, "done");
     try (DotIs{ .rig = rig, .tab = first.tab, .want = "unseen" }).wait();
@@ -4350,44 +4352,67 @@ test "a done report in a tab not shown marks it unseen and posts one notificatio
     try testing.expectEqualStrings("complete", sound.last.name);
     try testing.expectEqual(@as(u7, 75), sound.last.volume);
 
-    // In front, a done report in the shown tab marks it and posts nothing.
-    const keyboard = try rig.startKeyboard();
-    try rig.until(.{ .active = rig.win.? });
-    second.report(rig, "done");
-    try (DotIs{ .rig = rig, .tab = second.tab, .want = "unseen" }).wait();
-    try testing.expectEqual(posted + 1, desktop_notification.posted);
-    // A sound plays in front too.
-    try testing.expectEqual(heard + 2, sound.played);
-
-    rig.win.?.run(.{ .action = .tab_next });
-    const pane = try first.shown(rig);
+    win.run(.{ .action = .tab_next });
+    _ = try first.shown(rig);
     // rex's word that the tab is active comes back as a view, which the
     // window refreshes on: the fence for anything showing it would clear.
     try test_pointer.spinUntil(Active{ .h = rig.host(), .s = first.session, .w = first.tab }, Active.reached);
     try (DotIs{ .rig = rig, .tab = first.tab, .want = "unseen" }).expect();
-    // Alt held alone and let go: the pane sends it on to rex, and the mark
-    // stays.
-    const Held = struct {
-        term: *TerminalWidget,
-        down: bool,
-        fn reached(s: @This()) bool {
-            return s.term.pressed.isSet(test_keyboard.code("alt")) == s.down;
-        }
-    };
-    try keyboard.hold("alt");
-    try test_pointer.spinUntil(Held{ .term = pane, .down = true }, Held.reached);
-    try (DotIs{ .rig = rig, .tab = first.tab, .want = "unseen" }).expect();
-    try keyboard.lift("alt");
-    try test_pointer.spinUntil(Held{ .term = pane, .down = false }, Held.reached);
-    try (DotIs{ .rig = rig, .tab = first.tab, .want = "unseen" }).expect();
-    try keyboard.press("x");
+
+    const keyboard = try rig.startKeyboard();
+    try rig.until(.{ .active = win });
+    try (DotIs{ .rig = rig, .tab = first.tab, .want = "none" }).wait();
+    try testing.expectEqual(withdrawn + 1, desktop_notification.withdrawn);
+
+    first.report(rig, "blocked");
+    try (DotIs{ .rig = rig, .tab = first.tab, .want = "blocked" }).wait();
+    try testing.expect(!win.attention.marked(rig.host(), rig.host().view(first.session).?.window(first.tab).?));
+    second.report(rig, "done");
+    try (DotIs{ .rig = rig, .tab = second.tab, .want = "unseen" }).wait();
+    try testing.expectEqual(posted + 1, desktop_notification.posted);
+    try keyboard.press("ctrl+tab");
+    try (DotIs{ .rig = rig, .tab = second.tab, .want = "none" }).wait();
+    try (DotIs{ .rig = rig, .tab = first.tab, .want = "blocked" }).expect();
+
+    const pointer = try test_pointer.Pointer.start(win.window);
+    defer pointer.stop();
+    try popover_test.pickFromRow(rig, pointer, popover_test.tabKey(second.tab), "Mark as Unread");
+    try popover_test.openRowMenu(rig, pointer, popover_test.tabKey(first.tab));
+    try keyboard.press("escape");
+    try rig.until(.{ .popover = .{ .win = win, .kind = .menu, .open = false } });
+    first.report(rig, "working");
     try (DotIs{ .rig = rig, .tab = first.tab, .want = "none" }).wait();
     try (DotIs{ .rig = rig, .tab = second.tab, .want = "unseen" }).expect();
+    try keyboard.press("ctrl+tab");
+    _ = try first.shown(rig);
+    try (DotIs{ .rig = rig, .tab = second.tab, .want = "unseen" }).expect();
+    try keyboard.press("ctrl+tab");
+    try (DotIs{ .rig = rig, .tab = second.tab, .want = "none" }).wait();
 
-    // A new window on the same rex: the second tab's mark came back from
-    // prefs.json, and the first, seen, has none.
+    try popover_test.pickFromRow(rig, pointer, popover_test.tabKey(second.tab), "Mark as Unread");
+    try (DotIs{ .rig = rig, .tab = second.tab, .want = "unseen" }).wait();
+    _ = try second.shown(rig);
+    try keyboard.press("x");
+    try (DotIs{ .rig = rig, .tab = second.tab, .want = "none" }).wait();
+
+    try keyboard.press("ctrl+shift+alt+u");
+    try (DotIs{ .rig = rig, .tab = second.tab, .want = "unseen" }).wait();
+    const behind = c.gtk_window_new().?;
+    c.gtk_window_present(@ptrCast(behind));
+    try rig.until(.{ .unfocused = win });
+    try (DotIs{ .rig = rig, .tab = second.tab, .want = "unseen" }).expect();
+    c.gtk_window_destroy(@ptrCast(behind));
+    try rig.until(.{ .active = win });
+    try (DotIs{ .rig = rig, .tab = second.tab, .want = "none" }).wait();
+
+    // A new window on the same rex: the marks came back from prefs.json,
+    // and the shown tab's goes only once the window is active.
+    first.report(rig, "done");
+    try (DotIs{ .rig = rig, .tab = first.tab, .want = "unseen" }).wait();
+    try keyboard.press("ctrl+shift+alt+u");
+    try (DotIs{ .rig = rig, .tab = second.tab, .want = "unseen" }).wait();
     var start_buf: [160]u8 = undefined;
-    const start_line = try std.fmt.bufPrint(&start_buf, "claim session={f} window={f} mode=request blocks=1\n", .{ first.session, first.tab });
+    const start_line = try std.fmt.bufPrint(&start_buf, "claim session={f} window={f} mode=request blocks=1\n", .{ first.session, second.tab });
     const requests = try test_rig.logCount(start_line);
     rig.close();
     const again = try Rig.openWith("", .{ .keep_sessions = true });
@@ -4397,7 +4422,9 @@ test "a done report in a tab not shown marks it unseen and posts one notificatio
     while (try test_rig.logCount(start_line) == requests) : (again.win.?.pump()) if (os.monotonicNs() > start_by) return error.TestHung;
     try testing.expectEqual(requests + 1, try test_rig.logCount(start_line));
     try (DotIs{ .rig = again, .tab = second.tab, .want = "unseen" }).wait();
-    try (DotIs{ .rig = again, .tab = first.tab, .want = "none" }).expect();
+    _ = try again.startKeyboard();
+    try (DotIs{ .rig = again, .tab = second.tab, .want = "none" }).wait();
+    try (DotIs{ .rig = again, .tab = first.tab, .want = "unseen" }).expect();
 }
 
 /// A pointer move that GTK delivers as motion: the first onto a widget the

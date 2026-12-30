@@ -12,13 +12,17 @@ pub const Anchor = struct {
     widget: *c.GtkWidget,
     side: c.GtkPositionType = c.GTK_POS_BOTTOM,
     arrow: bool = true,
-    /// A point in the widget, as fractions of its width and height; null
-    /// points at all of it.
-    part: ?[2]f32 = null,
+    /// A point in the widget; null points at all of it.
+    point: ?[2]f64 = null,
     /// Points at the square at the widget's right end, where a sidebar
     /// row's end sits, as Rex.app's question points at the row's x.
     trail: bool = false,
     from_start: bool = false,
+
+    /// Puts a menu's top left corner at the press that opened it.
+    pub fn pressed(press: *c.GtkGestureClick, x: f64, y: f64) Anchor {
+        return .{ .widget = c.gtk_event_controller_get_widget(@ptrCast(press)).?, .arrow = false, .point = .{ x, y }, .from_start = true };
+    }
 };
 
 /// The menu item picked, by its index in the items the menu opened with,
@@ -221,15 +225,6 @@ pub const Popovers = struct {
                 var name: [24]u8 = undefined;
                 const e = c.g_menu_item_new(label.ptr, (std.fmt.bufPrintSentinel(&name, "row.{s}-{d}", .{ if (item.ticked != null) "check" else "item", i }, 0) catch unreachable).ptr).?;
                 if (item.ticked) |on| c.g_simple_action_set_state(self.items[i].check, c.g_variant_new_boolean(@intFromBool(on)));
-                var accel_buf: [64]u8 = undefined;
-                const chord = switch (item.do) {
-                    .action => |a| km.accelOf(actions.spec(a).name, accel_buf[0 .. accel_buf.len - 1]),
-                    else => null,
-                };
-                if (chord) |held| {
-                    accel_buf[held.len] = 0;
-                    c.g_menu_item_set_attribute_value(e, "accel", c.g_variant_new_string(@ptrCast(held.ptr)));
-                }
                 break :entry e;
             };
             defer g.unref(entry);
@@ -242,18 +237,35 @@ pub const Popovers = struct {
         }
         if (section) |held| appendSection(model, held);
         c.gtk_popover_menu_set_menu_model(@ptrCast(self.menu), @ptrCast(@alignCast(model)));
-        showHiddenIcons(self.menu);
+        var next: usize = 0;
+        finishItems(self.menu, items, km, &next);
         self.close(.card);
         self.popup(self.menu, at);
     }
 
-    fn showHiddenIcons(root: *c.GtkWidget) void {
+    /// GTK hides an item's icon beside its words and spells a chord its own
+    /// way. Every item of the menu has an icon, and a submenu's have none.
+    fn finishItems(root: *c.GtkWidget, items: []const actions.MenuItem, km: *const keymap.Keymap, next: *usize) void {
         var child = c.gtk_widget_get_first_child(root);
-        while (child) |w| : (child = c.gtk_widget_get_next_sibling(w)) showHiddenIcons(w);
+        while (child) |w| : (child = c.gtk_widget_get_next_sibling(w)) finishItems(w, items, km, next);
         if (c.g_type_check_instance_is_a(@ptrCast(root), c.gtk_image_get_type()) == 0 or c.gtk_image_get_gicon(@ptrCast(root)) == null) return;
         c.gtk_widget_set_visible(root, 1);
-        const words = c.gtk_widget_get_next_sibling(root);
+        const words = c.gtk_widget_get_next_sibling(root).?;
         c.gtk_widget_set_hexpand(words, 1);
+        var buf: [64]u8 = undefined;
+        const chord = switch (items[next.*].do) {
+            .action => |a| km.chordOf(actions.spec(a).name, &buf),
+            else => "",
+        };
+        next.* += 1;
+        if (chord.len > 0) showChord(c.gtk_widget_get_parent(root).?, words, chord);
+    }
+
+    fn showChord(button: *c.GtkWidget, words: *c.GtkWidget, chord: []const u8) void {
+        const shown: *c.GtkWidget = @ptrCast(@alignCast(c.g_object_new(c.gtk_label_get_type(), "css-name", "accelerator", @as(?*anyopaque, null)).?));
+        g.setText(shown, chord);
+        c.gtk_widget_insert_after(shown, button, words);
+        _ = c.g_signal_connect_data(@ptrCast(button), "destroy", @ptrCast(&c.gtk_widget_unparent), shown, null, c.G_CONNECT_SWAPPED);
     }
 
     fn appendSection(model: *c.GMenu, section: *c.GMenu) void {
@@ -378,10 +390,11 @@ pub const Popovers = struct {
     fn popup(self: *Popovers, popover: *c.GtkWidget, at: Anchor) void {
         var bounds: c.graphene_rect_t = undefined;
         if (c.gtk_widget_compute_bounds(at.widget, self.parent, &bounds) == 0) return;
+        const point = if (at.point) |p| g.pointIn(at.widget, p, self.parent) orelse return else null;
         const o = bounds.origin;
         const s = bounds.size;
-        const rect: c.GdkRectangle = if (at.part) |p|
-            .{ .x = @intFromFloat(o.x + s.width * p[0]), .y = @intFromFloat(o.y + s.height * p[1]), .width = 1, .height = 1 }
+        const rect: c.GdkRectangle = if (point) |p|
+            .{ .x = @intFromFloat(p[0]), .y = @intFromFloat(p[1]), .width = 1, .height = 1 }
         else if (at.trail)
             .{ .x = @intFromFloat(o.x + s.width - s.height), .y = @intFromFloat(o.y), .width = @intFromFloat(s.height), .height = @intFromFloat(s.height) }
         else

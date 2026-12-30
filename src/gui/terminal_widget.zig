@@ -628,13 +628,10 @@ pub const TerminalWidget = struct {
         c.gtk_gl_area_queue_render(@ptrCast(self.area));
     }
 
-    /// The cursor cell's bottom left, as fractions of the widget, for a popover to point at.
-    pub fn cursorPart(self: *TerminalWidget) ?[2]f32 {
+    /// The cursor cell's bottom left, for a popover to point at.
+    pub fn underCursor(self: *const TerminalWidget) ?[2]f64 {
         const rect = self.cursor_rect orelse return null;
-        const w: f32 = @floatFromInt(c.gtk_widget_get_width(self.area));
-        const h: f32 = @floatFromInt(c.gtk_widget_get_height(self.area));
-        if (w <= 0 or h <= 0) return null;
-        return .{ @as(f32, @floatFromInt(rect.x)) / w, @as(f32, @floatFromInt(rect.y + rect.height)) / h };
+        return .{ @floatFromInt(rect.x), @floatFromInt(rect.y + rect.height) };
     }
 
     pub fn followLive(self: *TerminalWidget) void {

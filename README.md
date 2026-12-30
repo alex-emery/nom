@@ -49,9 +49,14 @@ install -m 755 nom-gui-<version>-linux-x86_64 ~/.local/bin/nom-gui
 
 ## Update
 
-When a newer release is out, nom says so and links its release page. Download
-the new binary the same way and replace the old one; a nom that is already
-running keeps going until you restart it.
+When a newer release is out, nom says so. Update downloads it, checks its
+signature and puts it in the running nom's place, and Relaunch starts it.
+
+nom offers only View Release, a link to the release page, where it can't write
+to the folder it is in, and in a build without `-Dupdate-key`, the public key
+releases are signed for. v0.0.15 and older have no Update either. There,
+download the new binary the same way and replace the old one; a nom that is
+already running keeps going until you restart it.
 
 ## Connections
 
@@ -59,7 +64,8 @@ nom dials only the rex hosts you add. A release build also asks this
 repository's newest release page which release is newest, at launch and once a
 day, sending only your IP address and the user agent `nom/<version>`; a
 development build, such as one you build yourself without `-Dversion`, never
-does.
+does. Update downloads that release's file and its signature from GitHub, and
+only when you press it.
 
 ## Uninstall
 

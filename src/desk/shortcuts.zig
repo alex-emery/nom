@@ -229,16 +229,19 @@ pub const Row = struct {
     category: []const u8,
     /// Each chord's label, or "None".
     chords: []const u8,
+    /// The same with rex's own key names, which the filter finds too.
+    rex_chords: []const u8 = "",
 };
 
 pub const none = "None";
 
 /// Whether a row answers Settings › Shortcuts' filter: its title, its
-/// action's name or one of its chords holds the text, in any case. A key
+/// action's name or one of its chords holds the text, in any case, a key
+/// named as shown or as rex names it (Return, enter). A key
 /// typed as a chord finds everything bound to it.
 pub fn matches(row: Row, query: []const u8) bool {
     if (query.len == 0) return true;
-    inline for (.{ row.title, row.target.name, row.chords }) |text| if (std.ascii.findIgnoreCase(text, query) != null) return true;
+    inline for (.{ row.title, row.target.name, row.chords, row.rex_chords }) |text| if (std.ascii.findIgnoreCase(text, query) != null) return true;
     return false;
 }
 
@@ -275,12 +278,12 @@ fn addRows(a: std.mem.Allocator, km: *const keymap.Keymap, out: *std.ArrayList(R
     const name = try a.dupe(u8, name_in);
     const title = try a.dupe(u8, title_in);
     const category = try a.dupe(u8, category_in);
-    try out.append(a, .{ .target = .{ .name = name }, .title = title, .category = category, .chords = try chordsOf(a, km, .{ .name = name }) });
+    try out.append(a, .{ .target = .{ .name = name }, .title = title, .category = category, .chords = try chordsOf(a, km, .{ .name = name }, keymap.label), .rex_chords = try chordsOf(a, km, .{ .name = name }, keymap.rexLabel) });
     for (km.bindings) |b| {
         if (b.mode.len > 0 or b.args == null or !std.mem.eql(u8, b.action, name)) continue;
         if (hasArgs(out.items[first..], b.args)) continue;
         const target: Target = .{ .name = name, .args = try own(a, b.args) };
-        try out.append(a, .{ .target = target, .title = try std.fmt.allocPrint(a, "{s} {s}", .{ title, try argWords(a, b.args.?) }), .category = category, .chords = try chordsOf(a, km, target) });
+        try out.append(a, .{ .target = target, .title = try std.fmt.allocPrint(a, "{s} {s}", .{ title, try argWords(a, b.args.?) }), .category = category, .chords = try chordsOf(a, km, target, keymap.label), .rex_chords = try chordsOf(a, km, target, keymap.rexLabel) });
     }
 }
 
@@ -288,7 +291,7 @@ fn addRows(a: std.mem.Allocator, km: *const keymap.Keymap, out: *std.ArrayList(R
 /// command of the palette records its shortcut.
 pub fn single(a: std.mem.Allocator, km: *const keymap.Keymap, name: []const u8, title: []const u8) error{OutOfMemory}!Row {
     const own_name = try a.dupe(u8, name);
-    return .{ .target = .{ .name = own_name }, .title = try a.dupe(u8, title), .category = "", .chords = try chordsOf(a, km, .{ .name = own_name }) };
+    return .{ .target = .{ .name = own_name }, .title = try a.dupe(u8, title), .category = "", .chords = try chordsOf(a, km, .{ .name = own_name }, keymap.label) };
 }
 
 fn argWords(a: std.mem.Allocator, args: std.json.Value) ![]const u8 {
@@ -307,7 +310,7 @@ fn argWords(a: std.mem.Allocator, args: std.json.Value) ![]const u8 {
 
 /// The labels of the action's bindings outside every mode, a sequence's
 /// keys spaced, or "None".
-fn chordsOf(a: std.mem.Allocator, km: *const keymap.Keymap, target: Target) ![]const u8 {
+fn chordsOf(a: std.mem.Allocator, km: *const keymap.Keymap, target: Target, spell: *const fn (keymap.Key, []u8) []const u8) ![]const u8 {
     var out: std.ArrayList(u8) = .empty;
     for (km.bindings) |b| {
         if (b.mode.len > 0 or !std.mem.eql(u8, b.action, target.name) or !argsEql(b.args, target.args)) continue;
@@ -315,7 +318,7 @@ fn chordsOf(a: std.mem.Allocator, km: *const keymap.Keymap, target: Target) ![]c
         for (b.keys, 0..) |k, i| {
             var buf: [48]u8 = undefined;
             if (i > 0) try out.append(a, ' ');
-            try out.appendSlice(a, keymap.label(k, &buf));
+            try out.appendSlice(a, spell(k, &buf));
         }
     }
     return if (out.items.len > 0) out.items else none;
@@ -407,6 +410,8 @@ test "a recorded shortcut is the person's intent, one per action and arguments, 
         \\{"keys":["alt+[Digit2]"],"action":"client.tab.goto","args":{"index":2},"source":"nom-defaults"},
         \\{"keys":["ctrl+x"],"action":"client.tab.new","source":"init.lua:3"},
         \\{"keys":["ctrl+a","c"],"action":"client.tab.new","source":"init.lua:4"},
+        \\{"keys":["ctrl+shift+pageup"],"action":"pane.zoom","source":"init.lua:6"},
+        \\{"keys":["ctrl+alt+enter"],"action":"pane.zoom","source":"init.lua:7"},
         \\{"keys":["f5"],"action":"client.tab.new","mode":"nomtest","source":"init.lua:5"}],
         \\"actions":[{"name":"mylayout","kind":"lua","title":"Dev Layout","category":"Dev"},{"name":"notes.clear","kind":"block","title":"Clear Notes","keys":[{"key":"G"},{"key":"ctrl+R"}]}]}
     ;
@@ -508,6 +513,8 @@ test "a recorded shortcut is the person's intent, one per action and arguments, 
     // Settings › Shortcuts' filter finds a row by its title, its action or any chord, as typed in any case.
     const new_row = test_shortcuts.rowTitled(list, "New Tab");
     for ([_][]const u8{ "", "new", "TAB.NEW", "ctrl+x", "ctrl+SHIFT+t" }) |query| try testing.expect(matches(new_row, query));
+    const zoom = test_shortcuts.rowTitled(list, "Zoom Pane");
+    for ([_][]const u8{ "ctrl+alt+enter", "return", "pageup", "page up" }) |query| try testing.expect(matches(zoom, query));
     for ([_][]const u8{ "ctrl+k", "tab 2", "None" }) |query| try testing.expect(!matches(new_row, query));
     try testing.expect(matches(test_shortcuts.rowTitled(list, "Dev Layout"), "none"));
     // A row's target is its action with its arguments: Go to Tab 2's, read again, and not Go to Tab 1's.

@@ -10,6 +10,7 @@ const pane_paint = @import("../desk/pane_paint.zig");
 pub const Style = struct {
     pub const Look = struct {
         palette: theme.ChromePalette,
+        tint: bool,
         terminal: u24,
         sidebar_px: u8,
         highlight: pane_paint.Highlight,
@@ -28,6 +29,11 @@ pub const Style = struct {
         c.gtk_widget_add_css_class(window, "nom");
         c.gtk_style_context_add_provider_for_display(display, @ptrCast(provider), c.GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
         return .{ .provider = provider };
+    }
+
+    pub fn deinit(self: *Style, display: *c.GdkDisplay) void {
+        c.gtk_style_context_remove_provider_for_display(display, @ptrCast(self.provider));
+        g.unref(self.provider);
     }
 
     pub fn apply(self: *Style, look: Look) void {
@@ -76,7 +82,8 @@ fn css(a: std.mem.Allocator, look: Style.Look) ![:0]u8 {
         \\  font-size: 14px;
         \\  font-weight: 500;
         \\}}
-        \\.nom-drop-target {{ box-shadow: inset 0 2px 0 0 @accent_bg_color; }}
+        \\.nom-drop-target {{ box-shadow: inset 0 2px 0 0 var(--accent-bg-color); }}
+        \\.nom-theme-card {{ color: var(--accent-bg-color); }}
         \\.nom-app-version-last {{ margin-top: -2px; }}
         \\window.nom .nom-pane {{
         \\  border: 1px solid mix(#{[border]x:0>6}, #{[text]x:0>6}, 0.06);
@@ -90,6 +97,9 @@ fn css(a: std.mem.Allocator, look: Style.Look) ![:0]u8 {
         \\  padding: 8px;
         \\  box-shadow: 0 8px 28px alpha(black, 0.30);
         \\}}
+        \\window.nom .nom-palette entry {{ background-color: #{[raised]x:0>6}; outline: none; border-radius: 6px; }}
+        \\window.nom .nom-palette entry image,
+        \\window.nom .nom-palette entry placeholder {{ color: #{[muted]x:0>6}; opacity: 1; }}
         \\window.nom .nom-palette-chip {{ background-color: alpha(#{[text]x:0>6}, 0.10); border-radius: 6px; padding: 2px 8px; font-weight: bold; }}
         \\window.nom .nom-palette-detail, window.nom .nom-palette-heading, window.nom .nom-palette-heading-icon, window.nom .nom-palette-count {{ color: #{[muted]x:0>6}; font-size: 12px; }}
         \\window.nom .nom-palette-note scrollbar slider {{ min-height: 12px; }}
@@ -102,7 +112,10 @@ fn css(a: std.mem.Allocator, look: Style.Look) ![:0]u8 {
         \\window.nom .nom-palette separator {{ background-color: #{[border]x:0>6}; }}
         \\window.nom .nom-palette row {{ border-radius: 6px; padding: 4px 8px; }}
         \\window.nom .nom-palette row:selected {{ background-color: alpha(#{[focus]x:0>6}, 0.20); color: #{[text]x:0>6}; }}
-        \\window.nom .nom-palette-chord {{ color: #{[muted]x:0>6}; font-size: 12px; }}
+        \\window.nom .nom-palette-chord,
+        \\window.nom .nom-palette-key {{ color: #{[muted]x:0>6}; font-size: 12px; }}
+        \\window.nom .nom-palette-key {{ padding: 0 7px; border: 1px solid #{[raised_line]x:0>6}; border-radius: 4px; }}
+        \\window.nom .nom-palette-key + .nom-palette-count {{ margin-left: 10px; }}
         \\window.nom .nom-palette-dot {{ color: #{[attention]x:0>6}; font-size: 9px; }}
         \\window.nom .nom-ask {{ margin: 6px; padding: 4px 8px; border-radius: 8px; background-color: #{[surface]x:0>6}; border: 1px solid #{[border]x:0>6}; }}
         \\window.nom .nom-floating {{
@@ -489,6 +502,7 @@ fn css(a: std.mem.Allocator, look: Style.Look) ![:0]u8 {
         \\  background-color: #{[panel]x:0>6};
         \\  border-color: #{[border]x:0>6};
         \\}}
+        \\window.nom popover.menu accelerator {{ color: #{[muted]x:0>6}; }}
         \\window.nom popover.menu modelbutton > image {{ margin-right: 8px; }}
         \\window.nom popover.menu modelbutton:disabled > image {{ filter: opacity(var(--disabled-opacity)); }}
         \\window.nom popover contents button:active {{
@@ -510,6 +524,7 @@ fn css(a: std.mem.Allocator, look: Style.Look) ![:0]u8 {
         \\  background-color: #{[selected]x:0>6};
         \\  color: #{[selected_text]x:0>6};
         \\}}
+        \\window.nom .nom-palette entry selection {{ background-color: alpha(#{[accent]x:0>6}, 0.30); color: #{[text]x:0>6}; }}
         \\window.nom separator {{
         \\  background-color: #{[divider]x:0>6};
         \\}}
@@ -629,6 +644,8 @@ fn css(a: std.mem.Allocator, look: Style.Look) ![:0]u8 {
         .highlight_off = fraction(pane_paint.backdrop(look.highlight)),
     });
     defer a.free(rules);
+    const settings_rules: []const u8 = if (look.tint) try settingsCss(a, palette) else "";
+    defer if (look.tint) a.free(settings_rules);
     return std.fmt.allocPrintSentinel(a,
         \\window.nom .nom-pane {{ background-color: #{[terminal]x:0>6}; }}
         \\window.nom .nom-pane.nom-pane-label {{ background-color: #{[window]x:0>6}; }}
@@ -649,6 +666,7 @@ fn css(a: std.mem.Allocator, look: Style.Look) ![:0]u8 {
         \\window.nom:backdrop .nom-fade-window .nom-pane-body,
         \\window.nom:backdrop .nom-fade-window .nom-pane-title > box {{ opacity: {[inactive_content]d:.2}; }}
         \\{[rules]s}
+        \\{[settings_rules]s}
         \\window.nom popover contents button {{ transition: background-color {[motion_ms]d}ms ease-out, box-shadow {[motion_ms]d}ms ease-out; }}
         \\window.nom .nom-pane {{ transition: border-color {[motion_ms]d}ms {[ease_out]s}, background-color {[motion_ms]d}ms {[ease_out]s}; }}
         \\window.nom .nom-pane-titlebar {{ transition: background-color {[motion_ms]d}ms {[ease_out]s}; }}
@@ -673,9 +691,86 @@ fn css(a: std.mem.Allocator, look: Style.Look) ![:0]u8 {
         .inactive_content = fraction(look.inactive_content),
         .inactive_surface = fraction(look.inactive_surface),
         .rules = rules,
+        .settings_rules = settings_rules,
         .motion_ms = look.motion_ms,
         .ease_out = ease_out,
         .appear = @as([]const u8, if (look.motion_ms > 0) "nom-appear" else "none"),
         .reappear = @as([]const u8, if (look.motion_ms > 0) "nom-reappear" else "none"),
     }, 0);
+}
+
+/// The Settings window in the theme's colours, through libadwaita's own
+/// where it has one. With Tint with theme off none of it is written, and the
+/// window is libadwaita's.
+fn settingsCss(a: std.mem.Allocator, palette: theme.ChromePalette) ![]u8 {
+    return std.fmt.allocPrint(a,
+        \\window.nom-settings {{
+        \\  --window-bg-color: #{[window]x:0>6};
+        \\  --window-fg-color: #{[text]x:0>6};
+        \\  --sidebar-bg-color: #{[sidebar]x:0>6};
+        \\  --sidebar-backdrop-color: #{[sidebar]x:0>6};
+        \\  --sidebar-fg-color: #{[title]x:0>6};
+        \\  --sidebar-border-color: #{[border]x:0>6};
+        \\  --sidebar-shade-color: #{[border]x:0>6};
+        \\  --view-bg-color: #{[panel]x:0>6};
+        \\  --view-fg-color: #{[text]x:0>6};
+        \\  --card-bg-color: #{[panel]x:0>6};
+        \\  --card-fg-color: #{[text]x:0>6};
+        \\  --card-shade-color: #{[raised]x:0>6};
+        \\  --dialog-bg-color: #{[window]x:0>6};
+        \\  --dialog-fg-color: #{[text]x:0>6};
+        \\  --popover-bg-color: #{[panel]x:0>6};
+        \\  --popover-fg-color: #{[text]x:0>6};
+        \\  --popover-shade-color: #{[border]x:0>6};
+        \\  --accent-bg-color: #{[accent]x:0>6};
+        \\  --accent-fg-color: #{[accent_text]x:0>6};
+        \\  --accent-color: #{[accent]x:0>6};
+        \\  --success-color: #{[online]x:0>6};
+        \\  --warning-color: #{[warning]x:0>6};
+        \\  --error-color: #{[error_color]x:0>6};
+        \\}}
+        \\window.nom-settings.csd {{ outline-color: #{[border]x:0>6}; }}
+        \\window.nom-settings list.boxed-list, window.nom-settings .card {{ box-shadow: 0 0 0 1px #{[border]x:0>6}; }}
+        \\window.nom-settings .navigation-sidebar > row {{ color: #{[soft]x:0>6}; }}
+        \\window.nom-settings .navigation-sidebar > row:selected {{
+        \\  background-color: #{[raised]x:0>6};
+        \\  color: #{[title]x:0>6};
+        \\  box-shadow: inset 0 0 0 1px #{[raised_line]x:0>6};
+        \\}}
+        \\window.nom-settings entry.search {{ background-color: #{[pill]x:0>6}; }}
+        \\window.nom-settings .dim-label,
+        \\window.nom-settings .dimmed,
+        \\window.nom-settings row label.subtitle,
+        \\window.nom-settings entry.search > image,
+        \\window.nom-settings entry placeholder {{ color: #{[muted]x:0>6}; opacity: 1; }}
+        \\window.nom-settings row.entry.error .dimmed {{ color: var(--error-color); }}
+        \\window.nom-settings {[plain]s},
+        \\window.nom-settings windowcontrols > button > image {{ background-color: #{[raised]x:0>6}; color: #{[title]x:0>6}; }}
+        \\window.nom-settings {[plain]s}:hover,
+        \\window.nom-settings {[plain]s}:active,
+        \\window.nom-settings windowcontrols > button:hover > image {{ background-color: #{[raised_pill]x:0>6}; }}
+        \\window.nom-settings windowcontrols > {[plain]s},
+        \\window.nom-settings menubutton.flat > {[plain]s} {{ background-color: transparent; }}
+        \\window.nom-settings menubutton.flat > {[plain]s}:hover {{ background-color: #{[raised]x:0>6}; }}
+        \\window.nom-settings switch:checked > slider {{ background-color: #{[accent_text]x:0>6}; }}
+    , .{
+        .plain = "button:not(.flat):not(.suggested-action):not(.destructive-action)",
+        .window = palette.window,
+        .text = palette.text,
+        .title = palette.title,
+        .soft = palette.soft,
+        .muted = palette.muted,
+        .sidebar = palette.sidebar,
+        .border = palette.border,
+        .panel = palette.panel,
+        .pill = palette.pill,
+        .raised = palette.raised,
+        .raised_line = palette.raised_line,
+        .raised_pill = palette.raised_pill,
+        .accent = palette.accent,
+        .accent_text = palette.accent_text,
+        .online = palette.online,
+        .warning = palette.warning,
+        .error_color = palette.error_color,
+    });
 }

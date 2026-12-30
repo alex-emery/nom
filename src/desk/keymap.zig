@@ -147,13 +147,35 @@ pub fn matches(k: Key, p: Press) bool {
     return eql(unalias(k.key), p.name);
 }
 
+const shown_names = [_][2][]const u8{ .{ "enter", "Return" }, .{ "pageup", "Page Up" }, .{ "pagedown", "Page Down" } };
+
+/// The key's name as rex spells it, a physical key's being what a US
+/// keyboard types with it.
+fn keyName(k: Key) []const u8 {
+    if (!k.code) return unalias(k.key);
+    for ([_][]const u8{ "Digit", "Key" }) |kind| if (std.mem.startsWith(u8, k.key, kind) and k.key.len == kind.len + 1) return k.key[kind.len..];
+    if (nameOfCode(k.key)) |name| return name;
+    for (us_keys) |u| if (std.mem.eql(u8, u[2], k.key)) return ascii[u[0]..][0..1];
+    return k.key;
+}
+
 pub fn label(k: Key, buf: []u8) []const u8 {
+    const name = keyName(k);
+    for (shown_names) |shown| if (eql(name, shown[0])) return labelNaming(k, shown[1], buf);
+    return labelNaming(k, name, buf);
+}
+
+/// The label with the key named as rex spells it: Enter, Pageup.
+pub fn rexLabel(k: Key, buf: []u8) []const u8 {
+    return labelNaming(k, keyName(k), buf);
+}
+
+fn labelNaming(k: Key, name: []const u8, buf: []u8) []const u8 {
     var w = std.Io.Writer.fixed(buf);
     if (k.mods.ctrl) w.writeAll("Ctrl+") catch {};
     if (k.mods.shift or (k.typed and std.ascii.isUpper(k.key[0]))) w.writeAll("Shift+") catch {};
     if (k.mods.alt) w.writeAll("Alt+") catch {};
     if (k.mods.cmd) w.writeAll("Super+") catch {};
-    const name = if (k.code and std.mem.startsWith(u8, k.key, "Digit")) k.key[5..] else k.key;
     if (name.len > 0) {
         w.writeByte(std.ascii.toUpper(name[0])) catch {};
         w.writeAll(name[1..]) catch {};
@@ -176,50 +198,6 @@ pub fn eventLabel(prefix: ?[]const []const u8, event: keys.KeyEvent, buf: []u8) 
     w.writeAll(label(.{ .mods = .{ .ctrl = event.mods.ctrl, .alt = event.mods.alt, .shift = event.mods.shift, .cmd = event.mods.super }, .key = name }, &one)) catch {};
     return w.buffered();
 }
-
-/// `k` in GTK's accelerator syntax, for a menu to show the chord; null for
-/// a key GDK has no name for here.
-pub fn accel(k: Key, buf: []u8) ?[]const u8 {
-    var w = std.Io.Writer.fixed(buf);
-    inline for (.{ .{ "ctrl", "<Control>" }, .{ "shift", "<Shift>" }, .{ "alt", "<Alt>" }, .{ "cmd", "<Super>" } }) |m| {
-        if (@field(k.mods, m[0])) w.writeAll(m[1]) catch return null;
-    }
-    var name = k.key;
-    if (k.code) {
-        if (name.len == 6 and std.mem.startsWith(u8, name, "Digit")) {
-            name = name[5..];
-        } else if (name.len == 4 and std.mem.startsWith(u8, name, "Key")) {
-            name = ascii[std.ascii.toLower(name[3])..][0..1];
-        } else if (nameOfCode(name)) |named_key| {
-            name = named_key;
-        } else for (us_keys) |u| {
-            if (std.mem.eql(u8, u[2], name)) name = ascii[u[0]..][0..1];
-        }
-    }
-    name = unalias(name);
-    const gdk: []const u8 = if (name.len == 1 and std.ascii.isAlphanumeric(name[0])) ascii[std.ascii.toLower(name[0])..][0..1] else if (name.len == 1) for (gdk_punct) |p| {
-        if (p[0] == name[0]) break p[1];
-    } else return null else for (gdk_named) |n| {
-        if (eql(n[0], name)) break n[1];
-    } else if (isFunctionKey(name)) {
-        w.print("F{s}", .{name[1..]}) catch return null;
-        return w.buffered();
-    } else return null;
-    w.writeAll(gdk) catch return null;
-    return w.buffered();
-}
-
-/// GDK's keysym names for rex's named keys and for the characters US keys
-/// type besides letters and digits.
-const gdk_named = [_][2][]const u8{
-    .{ "left", "Left" }, .{ "right", "Right" },   .{ "up", "Up" },          .{ "down", "Down" },           .{ "enter", "Return" },
-    .{ "tab", "Tab" },   .{ "escape", "Escape" }, .{ "space", "space" },    .{ "backspace", "BackSpace" }, .{ "delete", "Delete" },
-    .{ "home", "Home" }, .{ "end", "End" },       .{ "pageup", "Page_Up" }, .{ "pagedown", "Page_Down" },  .{ "insert", "Insert" },
-};
-const gdk_punct = [_]struct { u8, []const u8 }{
-    .{ '-', "minus" },       .{ '=', "equal" }, .{ '[', "bracketleft" }, .{ ']', "bracketright" }, .{ '\\', "backslash" }, .{ ';', "semicolon" },
-    .{ '\'', "apostrophe" }, .{ '`', "grave" }, .{ ',', "comma" },       .{ '.', "period" },       .{ '/', "slash" },      .{ ' ', "space" },
-};
 
 pub fn isFunctionKey(name: []const u8) bool {
     return name.len >= 2 and (name[0] == 'f' or name[0] == 'F') and std.ascii.isDigit(name[1]);
@@ -484,11 +462,6 @@ pub const Keymap = struct {
         for (self.bindings) |b| if (b.mode.len == 0 and b.keys.len == 1 and std.mem.eql(u8, b.action, action)) return label(b.keys[0], buf);
         return "";
     }
-
-    pub fn accelOf(self: *const Keymap, action: []const u8, buf: []u8) ?[]const u8 {
-        for (self.bindings) |b| if (b.mode.len == 0 and b.keys.len == 1 and std.mem.eql(u8, b.action, action)) return accel(b.keys[0], buf);
-        return null;
-    }
 };
 
 const testing = std.testing;
@@ -511,7 +484,18 @@ test "rex's modifiers are read as written; a code matches the physical key; Send
     var buf: [32]u8 = undefined;
     try testing.expectEqualStrings("Ctrl+Shift+Alt+T", label(parseKey("alt+ctrl+shift+t").?, &buf));
     try testing.expectEqualStrings("Super+D", label(parseKey("cmd+d").?, &buf));
-    try testing.expectEqualStrings("Alt+1", label(goto, &buf));
+    for ([_][2][]const u8{
+        .{ "ctrl+shift+alt+u", "Ctrl+Shift+Alt+U" },
+        .{ "ctrl+shift+pageup", "Ctrl+Shift+Page Up" },
+        .{ "pgdn", "Page Down" },
+        .{ "alt+[Digit1]", "Alt+1" },
+        .{ "ctrl+[KeyQ]", "Ctrl+Q" },
+        .{ "ctrl+[Period]", "Ctrl+." },
+        .{ "ctrl+shift+f11", "Ctrl+Shift+F11" },
+        .{ "cmd+return", "Super+Return" },
+        .{ "ctrl+[ArrowUp]", "Ctrl+Up" },
+        .{ "ctrl+é", "Ctrl+é" },
+    }) |case| try testing.expectEqualStrings(case[1], label(parseKey(case[0]).?, &buf));
     try testing.expectEqualStrings("enter", nameOfCode("NumpadEnter").?);
     try testing.expectEqualStrings("F5", nameOfCode("F5").?);
     try testing.expect(nameOfCode("KeyA") == null);
@@ -541,7 +525,7 @@ test "rex's modifiers are read as written; a code matches the physical key; Send
     var sent_label: [64]u8 = undefined;
     try testing.expectEqualStrings("Ctrl+Shift+Y", eventLabel(null, .{ .key = "key_y", .mods = .{ .ctrl = true, .shift = true }, .unshifted_codepoint = 'y' }, &sent_label));
     try testing.expectEqualStrings("Ctrl+B Left", eventLabel(&.{"ctrl+b"}, .{ .key = "arrow_left" }, &sent_label));
-    try testing.expectEqualStrings("Alt+Enter", eventLabel(null, .{ .key = "enter", .mods = .{ .alt = true }, .unshifted_codepoint = '\r' }, &sent_label));
+    try testing.expectEqualStrings("Alt+Return", eventLabel(null, .{ .key = "enter", .mods = .{ .alt = true }, .unshifted_codepoint = '\r' }, &sent_label));
 }
 
 test "every default chord parses; no two share a press but Close and Close Pane, as on the Mac, and Find Previous and Go to Directory, which the Mac shares by whether the find bar is open; none is plain Ctrl+letter or uses Super" {
@@ -600,7 +584,7 @@ test "every default chord parses; no two share a press but Close and Close Pane,
     try testing.expectEqualStrings("client.find.previous", km.first(g_key, finding).?.action);
 }
 
-test "the first available binding runs: an init.lua ctrl+g runs; client.key.forward ends its stack; an unknown client action and a block action of another creator fall through; a block type's key matches the character typed, in its case; sequences, mode bindings and modes are kept, a key the desk can't read leaves its binding out; Enter Mode without a mode's name has nothing to enter; the answer names its config file, its load and its problems; a chord reads as a label and in GTK's accelerator syntax, the request carries the overrides layer and a server action its category" {
+test "the first available binding runs: an init.lua ctrl+g runs; client.key.forward ends its stack; an unknown client action and a block action of another creator fall through; a block type's key matches the character typed, in its case; sequences, mode bindings and modes are kept, a key the desk can't read leaves its binding out; Enter Mode without a mode's name has nothing to enter; the answer names its config file, its load and its problems; a chord reads as a label, the request carries the overrides layer and a server action its category" {
     const encoded = try encodeDefaults(testing.allocator, &.{});
     defer testing.allocator.free(encoded);
     try testing.expect(std.mem.indexOf(u8, encoded, "{\"keys\":[\"alt+[Digit2]\"],\"action\":\"client.tab.goto\",\"args\":{\"index\":2}}") != null);
@@ -724,24 +708,6 @@ test "the first available binding runs: an init.lua ctrl+g runs; client.key.forw
     try testing.expectEqualStrings("Shift+G", label(km.bindings[17].keys[0], &buf));
     try testing.expectEqualStrings("Ctrl+Shift+R", label(km.bindings[19].keys[0], &buf));
     try testing.expectEqualStrings("?", label(km.bindings[21].keys[0], &buf));
-    try testing.expectEqualStrings("<Control><Shift>t", km.accelOf("client.tab.new", &buf).?);
-    try testing.expect(km.accelOf("pane.focus.left", &buf) == null);
-    const Accel = struct { chord: []const u8, want: ?[]const u8 };
-    for ([_]Accel{
-        .{ .chord = "ctrl+shift+alt+u", .want = "<Control><Shift><Alt>u" },
-        .{ .chord = "ctrl+shift+pageup", .want = "<Control><Shift>Page_Up" },
-        .{ .chord = "alt+[Digit1]", .want = "<Alt>1" },
-        .{ .chord = "ctrl+[KeyQ]", .want = "<Control>q" },
-        .{ .chord = "ctrl+[Period]", .want = "<Control>period" },
-        .{ .chord = "ctrl+shift+.", .want = "<Control><Shift>period" },
-        .{ .chord = "ctrl+shift+f11", .want = "<Control><Shift>F11" },
-        .{ .chord = "cmd+return", .want = "<Super>Return" },
-        .{ .chord = "ctrl+[ArrowUp]", .want = "<Control>Up" },
-        .{ .chord = "ctrl+é", .want = null },
-    }) |case| {
-        const got = accel(parseKey(case.chord).?, &buf);
-        if (case.want) |w| try testing.expectEqualStrings(w, got orelse "(none)") else try testing.expect(got == null);
-    }
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const file = problemsOf(arena.allocator(), answer).config.?;

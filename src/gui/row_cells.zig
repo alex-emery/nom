@@ -362,9 +362,9 @@ pub fn Listing(comptime Owner: type, comptime Cells: type) type {
             _ = w.owner.emit(.{ .hover = .{ .key = w.key, .inside = pointed(w) } });
         }
 
-        fn menuPressed(_: *c.GtkGestureClick, _: c.gint, _: f64, _: f64, data: ?*anyopaque) callconv(.c) void {
+        fn menuPressed(press: *c.GtkGestureClick, _: c.gint, x: f64, y: f64, data: ?*anyopaque) callconv(.c) void {
             const w: *Cells = @ptrCast(@alignCast(data));
-            _ = w.owner.emit(.{ .menu = .{ .key = w.key, .anchor = w.row } });
+            _ = w.owner.emit(.{ .menu = .{ .key = w.key, .at = .pressed(press, x, y) } });
         }
 
         fn closePressed(_: *c.GtkButton, data: ?*anyopaque) callconv(.c) void {

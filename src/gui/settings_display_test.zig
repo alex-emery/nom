@@ -16,6 +16,8 @@ const settings_themes = @import("settings_themes.zig");
 const prefs_mod = @import("../desk/prefs.zig");
 const pane_display = @import("pane_display_test.zig");
 const test_rig = @import("test_rig.zig");
+const theme = @import("../desk/theme.zig");
+const colourOf = @import("toast_display_test.zig").colourOf;
 const popover_test = @import("popover_test.zig");
 const update = @import("../desk/update.zig");
 const notice = @import("../desk/notice.zig");
@@ -247,7 +249,7 @@ test "Settings lists its pages and shows the one window when asked again, its Se
     s.follow();
     try testing.expectEqualStrings("nom 0.1.0-dev", labelText(app_version.title));
     try testing.expectEqualStrings("", labelText(app_version.status));
-    try testing.expect(c.gtk_widget_get_visible(app_version.check) == 0);
+    try testing.expect(c.gtk_widget_get_visible(app_version.button) == 0);
     win.checkUpdate();
     try testing.expect(!win.update.checking);
     test_rig.Releases.serve(win, "0.0.9");
@@ -264,19 +266,22 @@ test "Settings lists its pages and shows the one window when asked again, its Se
     try testing.expectEqualStrings("nom 0.0.9", labelText(app_version.title));
     try testing.expectEqualStrings("", labelText(app_version.status));
     test_rig.Releases.failure = error.UnknownHost;
-    try pointer.click(app_version.check);
+    try pointer.click(app_version.button);
     try test_pointer.spinUntil(test_rig.Releases.Answered{ .win = win, .n = 1 }, test_rig.Releases.Answered.reached);
     try testing.expectEqualStrings("Couldn't check for updates.", labelText(app_version.failure));
     try testing.expect(c.gtk_widget_has_css_class(app_version.failure, "error") != 0);
     try testing.expectEqualStrings("", labelText(app_version.status));
     try testing.expectEqual(tall, height(app_version.row));
     test_rig.Releases.failure = null;
-    try pointer.click(app_version.check);
+    try pointer.click(app_version.button);
     try test_pointer.spinUntil(test_rig.Releases.Answered{ .win = win, .n = 2 }, test_rig.Releases.Answered.reached);
     try testing.expectEqualStrings("nom 0.0.9 → 0.0.10", labelText(app_version.title));
     try testing.expectEqualStrings("", labelText(app_version.failure));
     try testing.expectEqualStrings("Last checked 07:12", labelText(app_version.status));
     try testing.expectEqual(tall, height(app_version.row));
+    try testing.expectEqualStrings("Check Now", std.mem.span(c.gtk_button_get_label(@ptrCast(app_version.button))));
+    try test_rig.framesPainted(app_version.row);
+    try test_rig.Pixels.save(app_version.row, "row-g.png");
     try testing.expectEqualStrings("nom 0.0.10 is available", test_rig.toastOf(win, .update).?.title);
     try testing.expectEqualStrings("v0.0.10", win.update.announced.?);
     try rig.until(.saved);
@@ -289,11 +294,11 @@ test "Settings lists its pages and shows the one window when asked again, its Se
     try opened.wait(1);
     try testing.expectEqualStrings(fixture.release_newest, opened.urls.items[0]);
     win.toasts.dismiss(.update);
-    try pointer.click(app_version.check);
+    try pointer.click(app_version.button);
     try test_pointer.spinUntil(test_rig.Releases.Answered{ .win = win, .n = 4 }, test_rig.Releases.Answered.reached);
     try testing.expect(test_rig.toastOf(win, .update) == null);
     test_rig.Releases.failure = error.UnknownHost;
-    try pointer.click(app_version.check);
+    try pointer.click(app_version.button);
     try test_pointer.spinUntil(test_rig.Releases.Answered{ .win = win, .n = 5 }, test_rig.Releases.Answered.reached);
     try testing.expectEqualStrings("Couldn't check for updates.", labelText(app_version.failure));
     try testing.expectEqualStrings("Last checked 07:12", labelText(app_version.status));
@@ -305,11 +310,11 @@ test "Settings lists its pages and shows the one window when asked again, its Se
     try testing.expectEqual(wide, c.gtk_widget_get_width(app_version.row));
     test_rig.Releases.failure = null;
     win.checkUpdate();
-    try testing.expect(c.gtk_widget_get_sensitive(app_version.check) == 0);
+    try testing.expect(c.gtk_widget_get_sensitive(app_version.button) == 0);
     try testing.expectEqualStrings("Couldn't check for updates.", labelText(app_version.failure));
     try testing.expectEqualStrings("Last checked 17 Dec, 07:12", labelText(app_version.status));
     try test_pointer.spinUntil(test_rig.Releases.Answered{ .win = win, .n = 6 }, test_rig.Releases.Answered.reached);
-    try testing.expect(c.gtk_widget_get_sensitive(app_version.check) != 0);
+    try testing.expect(c.gtk_widget_get_sensitive(app_version.button) != 0);
     try testing.expectEqualStrings("Last checked 07:12", labelText(app_version.status));
     test_rig.Releases.wall_ms += update.day_ms;
     Window.woke(win, false);
@@ -323,12 +328,21 @@ test "Settings lists its pages and shows the one window when asked again, its Se
     try testing.expect(left_us <= std.time.us_per_hour);
     try testing.expect(left_us > std.time.us_per_hour - std.time.us_per_min);
     test_rig.Releases.failure = error.UnknownHost;
-    try pointer.click(app_version.check);
+    try pointer.click(app_version.button);
     try test_pointer.spinUntil(test_rig.Releases.Answered{ .win = win, .n = 8 }, test_rig.Releases.Answered.reached);
     test_rig.Releases.failure = null;
     Window.woke(win, false);
     try testing.expect(win.update.checking);
     try test_pointer.spinUntil(test_rig.Releases.Answered{ .win = win, .n = 9 }, test_rig.Releases.Answered.reached);
+    test_rig.Releases.newest = "https://example.com/o/nom/releases/tag/v0.0.9";
+    test_rig.Releases.wall_ms += std.time.ms_per_hour;
+    win.checkUpdate();
+    try test_pointer.spinUntil(test_rig.Releases.Answered{ .win = win, .n = 10 }, test_rig.Releases.Answered.reached);
+    try testing.expectEqualStrings("nom 0.0.9", labelText(app_version.title));
+    try testing.expectEqualStrings("Up to date. Last checked 07:12", labelText(app_version.status));
+    try testing.expectEqualStrings("Check Now", std.mem.span(c.gtk_button_get_label(@ptrCast(app_version.button))));
+    try test_rig.framesPainted(app_version.row);
+    try test_rig.Pixels.save(app_version.row, "row-a.png");
     try typeSearch(s.search, "exits when empty");
     try testing.expectEqualStrings("results", visible(s));
     try testing.expectEqual(settings.Custom.server, settings.rows[s.found[0]].custom);
@@ -666,9 +680,11 @@ test "Integrations runs rex skill setup and remove on a stand-in rex, and its sw
     const s = try showSettings(rig);
 
     const agents = showIntegrations(s);
+    try testing.expect(c.gtk_widget_get_visible(agents.agents) == 0);
     try testing.expectEqualStrings("integrations", visible(s));
     try test_pointer.spinUntil(Read{ .page = agents, .reads = 1 }, Read.reached);
     try testing.expect(c.adw_switch_row_get_active(@ptrCast(agents.integrate)) == 0 and c.gtk_widget_get_visible(agents.naming_section) == 0);
+    try testing.expect(c.gtk_widget_get_visible(agents.agents) != 0);
     try testing.expect(test_rig.says(agents.agents, "Claude Code"));
     try testing.expect(test_rig.says(agents.agents, "OpenCode"));
     try testing.expect(test_rig.says(agents.agents, "Skill missing \u{b7} Hook missing \u{b7} Hook missing"));
@@ -873,6 +889,29 @@ test "a changed row is written into config.toml in place and a hand edit moves i
     const after = try fileText(rig);
     defer a.free(after);
     try testing.expectEqualStrings("[font]\nsize = 15\n", after);
+
+    s.selectPage(.terminal);
+    for ([_][]const u8{ "font.style", "font.weight", "font.line_height", "font.char_spacing" }) |key| {
+        errdefer std.debug.print("the row {s}\n", .{key});
+        const row = s.widgets[rowOf(key)].?;
+        const unset = test_rig.find(row, .{ .label = "Default" }) orelse return error.TestNoDefault;
+        try test_pointer.spinUntil(unset, test_rig.laid);
+        try expectBesidePencil(row, unset);
+        const title = test_rig.find(row, .{ .label = settings.rows[rowOf(key)].title }) orelse return error.TestNoTitle;
+        try testing.expectEqual(win.theme.foreground, colourOf(title));
+        try testing.expectEqual(win.theme.chromePalette().muted, colourOf(unset));
+    }
+    try rig.apply("[font]\nsize = 15\nweight = 500\n");
+    const weight = s.widgets[rowOf("font.weight")].?;
+    try testing.expectEqualStrings("500", g.editableText(weight));
+    try testing.expectEqual(@as(f32, 1), c.gtk_editable_get_alignment(@ptrCast(weight)));
+    try expectThemed(s, win.theme.chromePalette());
+    try rig.apply("[font]\nsize = 15\n[theme]\nlight = \"Catppuccin Mocha\"\n");
+    try testing.expectEqual(@as(u24, 0x1e1e2e), win.theme.background);
+    try expectThemed(s, win.theme.chromePalette());
+    try rig.apply("[font]\nsize = 15\n[appearance]\ntint = false\n");
+    try testing.expectEqual(libadwaita_light, try groundsOf(s));
+    try rig.apply("[font]\nsize = 15\n");
 
     const line_height = s.widgets[rowOf("font.line_height")].?;
     c.gtk_editable_set_text(@ptrCast(line_height), "20%");
@@ -1114,6 +1153,26 @@ test "a changed row is written into config.toml in place and a hand edit moves i
     try spinFor(200);
 }
 
+const libadwaita_light: [2]u24 = .{ 0xfafafb, 0xebebed };
+
+/// The colours of the page's ground and the sidebar's.
+fn groundsOf(s: *Settings) ![2]u24 {
+    try test_rig.framesPainted(s.window);
+    const frame = try test_rig.Pixels.read(s.window);
+    defer frame.deinit();
+    return .{ frame.at(frame.width - 20, 80), frame.at(100, frame.height - 20) };
+}
+
+fn expectThemed(s: *Settings, palette: theme.ChromePalette) !void {
+    try testing.expectEqual([2]u24{ palette.window, palette.sidebar }, try groundsOf(s));
+}
+
+fn expectBesidePencil(row: *c.GtkWidget, value: *c.GtkWidget) !void {
+    const pencil: *c.GtkWidget = @ptrCast(@alignCast(c.gtk_widget_get_template_child(row, c.adw_entry_row_get_type(), "edit_icon")));
+    const at = try test_rig.boundsIn(value, pencil);
+    try testing.expectApproxEqAbs(@as(f32, 0), at.origin.x + at.size.width, 24);
+}
+
 fn typeRow(row: *c.GtkWidget, text: [:0]const u8) !void {
     _ = c.gtk_widget_grab_focus(row);
     c.gtk_editable_set_text(@ptrCast(row), text.ptr);
@@ -1150,6 +1209,14 @@ const FolderIs = struct {
     }
 };
 
+fn ringOf(strip: *settings_themes.Strip) !u24 {
+    const card = strip.cards.items[0].area;
+    try test_rig.framesPainted(card);
+    const frame = try test_rig.Pixels.read(card);
+    defer frame.deinit();
+    return frame.at(frame.width / 2, 1);
+}
+
 test "Settings › Themes shows each appearance's themes as cards, a real press on a card writes the slot, + New makes a theme and applies it, and a custom card's menu edits, duplicates and deletes it" {
     const rig = try test_rig.Rig.open("");
     defer rig.close();
@@ -1165,6 +1232,10 @@ test "Settings › Themes shows each appearance's themes as cards, a real press 
     try testing.expect(light_strip.cards.items[0].kind == .default and light_strip.cards.items[0].selected);
     try testing.expect(light_strip.cards.items.len > 3 and !light_strip.cards.items[1].selected);
     for (light_strip.cards.items) |card| try testing.expect(card.theme.isLight());
+    try testing.expectEqual(win.theme.chromePalette().accent, try ringOf(light_strip));
+    try rig.apply("[appearance]\ntint = false\n");
+    try testing.expectEqual(@as(u24, 0x3584e4), try ringOf(light_strip));
+    try rig.apply("");
     const themes_dir = try std.fmt.allocPrint(a, "{s}/themes", .{std.fs.path.dirname(rig.config_path).?});
     defer a.free(themes_dir);
     const dusk_path = try std.fmt.allocPrintSentinel(a, "{s}/Dusk", .{themes_dir}, 0);
@@ -1187,6 +1258,7 @@ test "Settings › Themes shows each appearance's themes as cards, a real press 
         try pointer.click(dark_strip.new);
         try test_pointer.spinUntil({}, EditorOpen.reached);
         const editor = settings_themes.Editor.shown.?;
+        try testing.expectEqual(win.theme.chromePalette().error_color, colourOf(test_rig.find(editor.name, .{ .label = "Theme Name" }) orelse return error.TestNoTitle));
         c.gtk_editable_set_text(@ptrCast(editor.name), "Nord");
         try testing.expect(c.gtk_widget_get_sensitive(editor.save) == 0 and c.gtk_widget_get_visible(editor.problem) != 0);
         try testing.expectEqualStrings("A theme with this name already exists.", std.mem.span(c.gtk_label_get_text(@ptrCast(editor.problem))));
@@ -1283,10 +1355,12 @@ test "Fallback fonts follow the family list at once and a terminal opens with on
     // Trusted links list what Always Open kept, and Remove forgets one in the preferences file too.
     {
         const tl = s.trusted orelse return error.TestNoTrusted;
+        try testing.expect(c.gtk_widget_get_visible(tl.list) == 0);
         win.choices.trust("ssh", "org.gnome.Terminal.desktop");
         win.choices.trust("vscode", "code.desktop");
         tl.follow();
         try testing.expectEqual(@as(usize, 2), tl.removes.items.len);
+        try testing.expect(c.gtk_widget_get_visible(tl.list) != 0);
         _ = c.g_signal_emit_by_name(tl.removes.items[0], "clicked");
         try testing.expectEqual(@as(usize, 1), win.choices.trusted.items.len);
         try testing.expectEqualStrings("vscode", win.choices.trusted.items[0].scheme);

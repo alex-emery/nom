@@ -8,6 +8,7 @@ pub fn build(b: *std.Build) void {
     const filter = b.option([]const u8, "test-filter", "Run only the tests whose names hold this text");
     const options = b.addOptions();
     options.addOption([]const u8, "version", b.option([]const u8, "version", "nom's version, the release tag less its v; without it, build.zig.zon's version with -dev") orelse @import("build.zig.zon").version ++ "-dev");
+    options.addOption([]const u8, "update_key", b.option([]const u8, "update-key", "The Ed25519 public key, in hex, that nom's releases are signed for; without it, nom never offers Update") orelse "");
     const build_options: std.Build.Module.Import = .{ .name = "build_options", .module = options.createModule() };
     const translate_c = b.dependency("translate_c", .{});
     const ghostty = b.dependency("ghostty", .{ .target = target, .optimize = optimize, .simd = false, .@"app-runtime" = .none });
@@ -96,7 +97,19 @@ pub fn build(b: *std.Build) void {
     run_tests.addArtifactArg(tests);
     run_tests.enableTestRunnerMode();
     run_tests.has_side_effects = true;
-    b.step("test", "Run the unit tests").dependOn(&run_tests.step);
+    const test_step = b.step("test", "Run the unit tests");
+    test_step.dependOn(&run_tests.step);
+
+    const sign_module = b.createModule(.{
+        .root_source_file = b.path("tools/sign_release.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "signature", .module = b.createModule(.{ .root_source_file = b.path("src/desk/signature.zig"), .target = target, .optimize = optimize }) }},
+    });
+    const run_sign = b.addRunArtifact(b.addExecutable(.{ .name = "sign-release", .root_module = sign_module }));
+    run_sign.addPassthruArgs();
+    b.step("sign", "Sign a built release: -- <key file> <public key> <binary>, or --public-key <key file>").dependOn(&run_sign.step);
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "sign-release-tests", .root_module = sign_module, .filters = if (filter) |text| &.{text} else &.{} })).step);
 
     // Collecting a file's tests collects its imports' too, so unfiltered the
     // root runs only the tests of the gui files; a -Dtest-filter replaces it.

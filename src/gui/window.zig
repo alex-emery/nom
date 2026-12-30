@@ -92,6 +92,7 @@ const server_words = @import("../desk/server.zig");
 const shortcuts_mod = @import("../desk/shortcuts.zig");
 const update_mod = @import("../desk/update.zig");
 const release = @import("../release.zig");
+const install = @import("../install.zig");
 const build_options = @import("build_options");
 
 const float_bounds = [4]f64{ 0.2, 0.15, 0.6, 0.6 };
@@ -574,6 +575,7 @@ pub const Window = struct {
     /// Fires when the next starting forward runs out of time.
     forward_timer: c.guint = 0,
     login_timer: c.guint = 0,
+    awaited: ?store_mod.HostHandle = null,
     audio_timer: c.guint = 0,
     /// The person's choices prefs.json keeps, which gui draws.
     choices: kept_mod.Choices,
@@ -632,6 +634,9 @@ pub const Window = struct {
     update: update_mod.Check,
     update_fetch: *const fn ([]const u8) update_mod.Answer = fetchLatest,
     update_timer: c.guint = 0,
+    update_from: install.From = .{},
+    update_job: ?*install.Install = null,
+    relaunching: ?[:0]const u8 = null,
 
     pub fn create(alloc: std.mem.Allocator, app: *c.AdwApplication, store: *store_mod.Store, prefs_save: *save_mod.Save, listen: *const fn (*wakes_mod.Wakes) void, devices: audio_mod.Devices) !*Window {
         const self = try alloc.create(Window);
@@ -741,6 +746,7 @@ pub const Window = struct {
         const surface = c.gtk_native_get_surface(@ptrCast(window)).?;
         g.connect(surface, "enter-monitor", g.bind3(Window, Window.followRate), self);
         g.connect(surface, "leave-monitor", g.bind3(Window, Window.followRate), self);
+        g.connect(surface, "notify::state", g.bind3(Window, Window.observeStatus), self);
         return self;
     }
 
@@ -991,6 +997,7 @@ pub const Window = struct {
         self.servePanes();
         self.serveUploads();
         self.serveDownloads();
+        self.serveUpdate();
         self.fwd.reap();
     }
 
@@ -1142,6 +1149,7 @@ pub const Window = struct {
         self.prefs_save.detach();
         self.dropAll(&self.uploads, null, endUpload);
         self.dropAll(&self.downloads, null, endDownload);
+        self.dropUpdate();
         self.popovers.unparent();
     }
 
@@ -1149,6 +1157,7 @@ pub const Window = struct {
         self.store.want_for = null;
         self.wakes.stop();
         modifiers.unwatch(self.display(), self);
+        self.style.deinit(self.display());
         self.stats.stop();
         _ = c.g_signal_handlers_disconnect_matched(@ptrCast(c.adw_style_manager_get_default()), c.G_SIGNAL_MATCH_DATA, 0, 0, null, null, self);
         _ = c.g_signal_handlers_disconnect_matched(@ptrCast(c.gtk_settings_get_default()), c.G_SIGNAL_MATCH_DATA, 0, 0, null, null, self);
@@ -1515,6 +1524,7 @@ pub const Window = struct {
         const panes = self.cfg.config.panes;
         self.style.apply(.{
             .palette = colors,
+            .tint = self.cfg.config.appearance.tint,
             .terminal = self.theme.background,
             .sidebar_px = style_mod.sidebarPixels(self.cfg.config.sidebar.text_size.px()),
             .highlight = pane_paint.highlight(&self.theme, colors.accent, panes),
@@ -1821,7 +1831,7 @@ pub const Window = struct {
             .forward => |pid| return self.forwardButton(pid, id),
             .download => |serial| return self.downloadButton(serial, id),
             .upload => |serial| return self.cancelUpload(serial),
-            .update => return if (id == update_mod.view_release) self.viewRelease(),
+            .update => return self.updateButton(id),
             .host_unreachable => |handle| {
                 if (id != 1) return;
                 if (self.store.host(handle)) |held| self.store.retry(held);
@@ -2577,7 +2587,7 @@ pub const Window = struct {
         const owner = self.wait(.insert_path) orelse return;
         const view = InsertPathView.create(self.alloc, .{ .ctx = self, .chosen = insertChosen }, h, owner, s, b, recent) catch return self.unwait(owner);
         self.insert_path = view;
-        self.popovers.openAsk(.{ .widget = term.area, .part = term.cursorPart() orelse .{ 0, 0 }, .arrow = false }, view.box);
+        self.popovers.openAsk(.{ .widget = term.area, .point = term.underCursor() orelse .{ 0, 0 }, .arrow = false }, view.box);
         view.begin();
         _ = c.gtk_widget_grab_focus(view.entry);
     }
@@ -2863,6 +2873,7 @@ pub const Window = struct {
 
     fn windowPressed(_: *c.GtkGestureClick, _: c.gint, x: f64, y: f64, data: ?*anyopaque) callconv(.c) void {
         const self: *Window = @ptrCast(@alignCast(data));
+        self.awaited = null;
         self.returnKeyboard();
         if (!self.palette.open) return;
         const at = c.gtk_widget_pick(self.window, x, y, c.GTK_PICK_DEFAULT) orelse return;
@@ -2910,6 +2921,10 @@ pub const Window = struct {
 
     fn boxOpen(self: *Window) bool {
         return !self.chordsReach() or c.adw_application_window_get_visible_dialog(@ptrCast(self.window)) != null;
+    }
+
+    fn boxBarred(self: *Window) bool {
+        return self.keyless != .no or self.boxOpen();
     }
 
     fn keyboardMoved(self: *Window) void {
@@ -2976,12 +2991,27 @@ pub const Window = struct {
 
     fn showWait(self: *Window, h: *store_mod.Host) void {
         const q = if (h.question) |*held| held else return self.showLogin(h);
+        if (hosts.stale(q, self.store.asleepNow())) return self.askAnew(h);
         const box = hosts.answerBox(self.arena.allocator(), h, q) catch return;
         const asking: Asking = .{ .host_question = .{ .host = h.handle, .serial = q.serial } };
         const opts: palette.Opts = .{ .placeholder = box.placeholder, .note = box.note, .sticky = true, .cancels = true, .box = .secret, .pick_only = q.asks == .host_key };
         if (!opts.pick_only) return self.palette.openText(asking, h.name, opts);
         self.palette.openList(asking, h.name, &hosts.host_key_rows, &.{}, opts);
         self.palette.pick(null);
+    }
+
+    fn askAnew(self: *Window, h: *store_mod.Host) void {
+        if (self.palette.open) self.palette.close();
+        self.store.askAgain(h);
+        self.awaited = h.handle;
+    }
+
+    fn settleAwaited(self: *Window) void {
+        const h = self.store.host(self.awaited orelse return) orelse return;
+        const next = hosts.awaited(h, self.boxBarred());
+        if (next == .keep) return;
+        self.awaited = null;
+        if (next == .open) self.showWait(h);
     }
 
     fn answerQuestion(self: *Window, asked: palette.HostQuestion, text: ?[]const u8) void {
@@ -3011,6 +3041,7 @@ pub const Window = struct {
                 else => if (h.login != null) self.showLogin(h) else self.palette.close(),
             };
         }
+        self.settleAwaited();
         const now = self.store.now();
         for (self.store.hosts.items) |h| if (hosts.noticeDue(h, now)) {
             self.toasts.show(hosts.waitNotice(h).?);
@@ -3109,11 +3140,11 @@ pub const Window = struct {
     }
 
     fn fetchLatest(feed: []const u8) update_mod.Answer {
-        return .{ .location = release.redirect(std.heap.c_allocator, feed) catch |err| return .{ .failed = err } };
+        return .{ .location = release.redirect(std.heap.c_allocator, feed, release.page_ms), .replaceable = install.replaceable(.{}) };
     }
 
     fn dropAnswer(answer: update_mod.Answer) void {
-        if (answer == .location) std.heap.c_allocator.free(answer.location);
+        std.heap.c_allocator.free(answer.location catch return);
     }
 
     fn updateAnswered(ctx: ?*anyopaque, answer: update_mod.Answer) void {
@@ -3121,8 +3152,7 @@ pub const Window = struct {
         defer dropAnswer(answer);
         if (self.update.answered(self.wall(), answer)) |tag| {
             self.update.announce(tag);
-            var buf: [64]u8 = undefined;
-            self.toasts.show(update_mod.toast(&buf, tag));
+            self.toastUpdate();
         }
         self.scheduleUpdate();
         if (self.settings) |open| open.follow();
@@ -3135,8 +3165,49 @@ pub const Window = struct {
         return 0;
     }
 
-    pub fn viewRelease(self: *Window) void {
-        self.openLink(self.update.release orelse return);
+    pub fn updateButton(self: *Window, id: u32) void {
+        switch (id) {
+            update_mod.view_release => self.openLink(self.update.release orelse return),
+            update_mod.check_now => self.checkUpdate(),
+            update_mod.install => self.startUpdate(),
+            update_mod.cancel => if (self.update_job) |job| job.cancel(),
+            update_mod.relaunch => {
+                self.relaunching = self.alloc.dupeSentinel(u8, self.update_job.?.file.?, 0) catch return;
+                self.closeSoon();
+            },
+            else => {},
+        }
+    }
+
+    fn startUpdate(self: *Window) void {
+        if (self.update_job != null or self.update.offer() == null) return;
+        if (install.Install.create(self.alloc, self.update_from, &self.update, self.store.wake)) |job| {
+            self.update_job = job;
+            self.update.step = .downloading;
+        } else |err| self.update.ended(.{ .failed = err });
+        self.showUpdate();
+    }
+
+    fn serveUpdate(self: *Window) void {
+        if (self.update.step != .downloading) return;
+        self.update.ended((self.update_job orelse return).outcome() orelse return);
+        if (self.update.step != .ready) self.dropUpdate();
+        self.showUpdate();
+    }
+
+    fn dropUpdate(self: *Window) void {
+        if (self.update_job) |job| job.destroy();
+        self.update_job = null;
+    }
+
+    fn showUpdate(self: *Window) void {
+        if (self.update.step == .none) self.toasts.dismiss(.update) else self.toastUpdate();
+        if (self.settings) |open| open.follow();
+    }
+
+    fn toastUpdate(self: *Window) void {
+        var buf: [64]u8 = undefined;
+        self.toasts.show(self.update.toast(&buf));
     }
 
     /// A window that went meanwhile cancelled the read, and is answered no more.
@@ -3332,7 +3403,7 @@ pub const Window = struct {
             .activate => |key| self.rowClicked(key),
             .mode => |activity| self.sidebarMode(activity),
             .filter => |filter| self.filterEvent(filter),
-            .menu => |m| self.rowMenu(m.key, m.anchor),
+            .menu => |m| self.rowMenu(m.key, m.at),
             .close => |key| self.rowClose(key),
             .fold => |key| self.rowFold(key),
             .add => |key| self.rowAdd(key),
@@ -3466,6 +3537,7 @@ pub const Window = struct {
         const self: *Window = @ptrCast(@alignCast(data));
         const old = watch.main.mark.label(.input, 0);
         defer watch.main.mark.back(old);
+        self.awaited = null;
         self.forwarded = null;
         if (self.swallowed) |key| if (key == keycode) return 1;
         if (keyval == c.GDK_KEY_Escape and self.tabs.cancelCarry()) {
@@ -3965,23 +4037,23 @@ pub const Window = struct {
 
     /// A row's menu, its items decided by desk from the row's place: a
     /// tab row's or an Activity row's, or a session heading's.
-    fn rowMenu(self: *Window, key: rows.Key, anchor: *c.GtkWidget) void {
+    fn rowMenu(self: *Window, key: rows.Key, at: popover.Anchor) void {
         const row = rows.find(self.listed, key) orelse return;
         const buf = &self.menu_items;
         switch (row.target) {
             .tab => |t| {
                 const h = self.store.host(t.host) orelse return;
                 const ctx_ = self.tabCtx(h, t.session, t.window, row.menu == .item) orelse return;
-                self.openMenu(anchor, .{ .host = t.host, .session = t.session, .window = t.window, .block = t.block, .row = key }, actions.tabMenu(buf, ctx_));
+                self.openMenu(at, .{ .host = t.host, .session = t.session, .window = t.window, .block = t.block, .row = key }, actions.tabMenu(buf, ctx_));
             },
             .session => |t| {
                 const h = self.store.host(t.host) orelse return;
                 const i = h.sessionIndex(t.session) orelse return;
-                self.openMenu(anchor, .{ .host = t.host, .session = t.session, .row = key }, actions.sessionMenu(buf, i == 0, i + 1 == h.sessions.items.len, if (self.above()) .{ .microphone = self.audio.lines.anywhere(.microphone), .speaker = self.audio.lines.anywhere(.speaker) } else .{}));
+                self.openMenu(at, .{ .host = t.host, .session = t.session, .row = key }, actions.sessionMenu(buf, i == 0, i + 1 == h.sessions.items.len, if (self.above()) .{ .microphone = self.audio.lines.anywhere(.microphone), .speaker = self.audio.lines.anywhere(.speaker) } else .{}));
             },
             .host => |handle| {
                 const h = self.store.host(handle) orelse return;
-                self.openMenu(anchor, .{ .host = handle }, hosts.hostMenu(buf, h, .{ .microphone = self.audio.lines.item(h, .microphone), .speaker = self.audio.lines.item(h, .speaker) }));
+                self.openMenu(at, .{ .host = handle }, hosts.hostMenu(buf, h, .{ .microphone = self.audio.lines.item(h, .microphone), .speaker = self.audio.lines.item(h, .speaker) }));
             },
             .none, .block => {},
         }
@@ -4013,10 +4085,10 @@ pub const Window = struct {
         };
     }
 
-    fn paneMenu(self: *Window, b: api.BlockId, anchor: *c.GtkWidget) void {
-        const at = self.here() orelse return;
-        const l = at.win.layerOf(b) orelse return;
-        self.openMenu(anchor, .{ .host = at.h.handle, .session = at.s, .window = at.w, .block = b }, actions.paneMenu(&self.menu_items, .{ .floating = !l.isTiled() }));
+    fn paneMenu(self: *Window, b: api.BlockId, at: popover.Anchor) void {
+        const shown = self.here() orelse return;
+        const l = shown.win.layerOf(b) orelse return;
+        self.openMenu(at, .{ .host = shown.h.handle, .session = shown.s, .window = shown.w, .block = b }, actions.paneMenu(&self.menu_items, .{ .floating = !l.isTiled() }));
     }
 
     /// A pane header's button: a press, so it takes the pane, and its
@@ -4031,7 +4103,7 @@ pub const Window = struct {
         const self: *Window = @ptrCast(@alignCast(ctx));
         switch (event) {
             .focus => focusBlock(ctx, b),
-            .menu => |anchor| self.paneMenu(b, anchor),
+            .menu => |at| self.paneMenu(b, at),
             .act => |action| self.paneAct(b, action),
             .sidebar => self.toggleSidebar(),
         }
@@ -4044,10 +4116,10 @@ pub const Window = struct {
 
     /// A menu on target, its items desk built in menu_items: a host row's
     /// menu has no session, its items act on the host.
-    fn openMenu(self: *Window, anchor: *c.GtkWidget, target: MenuTarget, items: []const actions.MenuItem) void {
+    fn openMenu(self: *Window, at: popover.Anchor, target: MenuTarget, items: []const actions.MenuItem) void {
         self.menu_target = target;
         self.menu_len = items.len;
-        self.popovers.openMenu(.{ .widget = anchor, .arrow = false, .from_start = within(anchor, self.bar.root) }, self.menu_items[0..self.menu_len], &self.keymap, .{ .ctx = self, .func = menuPicked });
+        self.popovers.openMenu(at, self.menu_items[0..self.menu_len], &self.keymap, .{ .ctx = self, .func = menuPicked });
     }
 
     fn menuPicked(ctx: *anyopaque, pick: popover.Pick) void {
@@ -4318,7 +4390,9 @@ pub const Window = struct {
         };
         const pane = t.block orelse if (self.here()) |at| at.win.focused_block_id else null;
         const root = if (pane) |b| if (self.tabs.frames.get(b)) |f| f.root else self.tabs.overlay else self.tabs.overlay;
-        return .{ .widget = root, .arrow = false, .part = .{ 0.5, 0.3 } };
+        const width: f64 = @floatFromInt(c.gtk_widget_get_width(root));
+        const height: f64 = @floatFromInt(c.gtk_widget_get_height(root));
+        return .{ .widget = root, .arrow = false, .point = .{ width * 0.5, height * 0.3 } };
     }
 
     fn closeAnswered(ctx: *anyopaque, answer: popover.Answer) void {
@@ -5034,6 +5108,8 @@ pub const Window = struct {
         var rises: std.ArrayList(status.Key) = .empty;
         defer rises.deinit(self.alloc);
         self.attention.observe(self.alloc, self.store, &rises) catch return;
+        const front = if (self.windowActive()) self.hereOn(null) else null;
+        if (self.windowActive() or !self.toplevelFocused()) self.attention.look(self.alloc, if (front) |f| .{ .host = f.h, .window = f.win } else null) catch return;
         for (rises.items) |key| self.postRise(key);
         var it = self.posted.keyIterator();
         while (it.next()) |key| {
@@ -5062,6 +5138,11 @@ pub const Window = struct {
 
     fn windowActive(self: *const Window) bool {
         return c.gtk_window_is_active(@ptrCast(self.window)) != 0;
+    }
+
+    fn toplevelFocused(self: *const Window) bool {
+        const surface = c.gtk_native_get_surface(@ptrCast(self.window)) orelse return false;
+        return c.gdk_toplevel_get_state(@ptrCast(surface)) & c.GDK_TOPLEVEL_STATE_FOCUSED != 0;
     }
 
     /// The one rate limit on a block's side effects, asked once for all of them.
@@ -5114,6 +5195,7 @@ pub const Window = struct {
     fn notificationClicked(ctx: ?*anyopaque, text: []const u8) void {
         const self: *Window = @ptrCast(@alignCast(ctx.?));
         const t = notify.clicked(self.store, text) orelse return;
+        self.awaited = null;
         c.gtk_window_present(@ptrCast(self.window));
         if (!self.palette.opts.sticky) self.palette.close();
         self.showBlock(t.host, t.block);
@@ -5491,7 +5573,7 @@ pub const Window = struct {
         var ctx = self.keyCtx();
         ctx.theirs = theirs;
         const list = rows.root(self.arena.allocator(), self.rowsInput(), ctx, &self.keymap) catch return;
-        self.openPicks(.actions, "", list, .{ .root = true, .theirs = theirs });
+        self.openPicks(.actions, "", list, .{ .placeholder = "Search commands, sessions, and tabs\u{2026}", .root = true, .theirs = theirs });
     }
 
     fn openPicks(self: *Window, asking: Asking, chip: []const u8, list: rows.Picks, opts: palette.Opts) void {
@@ -6687,7 +6769,7 @@ pub const Window = struct {
     }
 
     pub fn queued(self: *Window, h: *store_mod.Host, text: []const u8) void {
-        const boxed = self.keyless != .no or self.boxOpen();
+        const boxed = self.boxBarred();
         const a = self.scripts_arena.allocator();
         for (prompts.queue(a, text), 0..) |act, i| self.scripts.append(self.alloc, .{ .host = h.handle, .asked = .{ .queued = .{ .act = act, .boxed = boxed, .follows = i > 0 } } }) catch return;
         self.runScripts();

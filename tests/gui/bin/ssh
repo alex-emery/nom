@@ -7,7 +7,9 @@ runtime dir, named by its root's directory (rex2 for ssh://me@rex2.invalid), is
 a host whose rex answers, with its socket forwarded; idle is one whose rex
 isn't running until the helper asks for it; any other host isn't found. A host
 with an ssh-login-LABEL file in the runtime dir waits on a login: ssh prints
-the file's lines as they come until one says pass or refuse, and puts the
+the file's lines as they come until one says pass, refuse or close, which
+drops the connection in words rex's helper doesn't restart a login on and
+takes itself out of the file, and puts the
 question of a line that says ask, a JSON string, to the helper, keeping only
 the SHA-256 of its answer, in ssh-answers-LABEL; a last line that says quit
 ends ssh with its question open. A forward writes its pid to ssh-LABEL.pid in the runtime dir.
@@ -76,6 +78,9 @@ def login(path, answers):
                 with answers.open("a") as kept:
                     kept.write(hashlib.sha256(asked.stdout.read().removesuffix(b"\n")).hexdigest() + "\n")
                 continue
+            if line == "close":
+                path.write_text(path.read_text().removesuffix("close\n"))
+                raise SystemExit(fail("ssh_dispatch_run_fatal: Connection to 192.0.2.7 port 22: Broken pipe", 255))
             if line in ("pass", "refuse"):
                 return line == "pass"
             print(line, file=sys.stderr, flush=True)

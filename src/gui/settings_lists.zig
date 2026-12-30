@@ -125,7 +125,6 @@ pub const Trusted = struct {
     pub fn create(win: *Window) ?*Trusted {
         const self = win.alloc.create(Trusted) catch return null;
         const list = settings_ui.boxedList(&.{});
-        settings_ui.placeholder(list, "No trusted links", 12);
         // Rex.app's sentences.
         const box = settings_ui.section("Trusted links", "Choosing Always Open on a link\u{2019}s notice adds the link\u{2019}s scheme and the app that opens it here. Links with that scheme open without asking until you remove them.", &.{list});
         c.gtk_box_append(@ptrCast(box), settings_ui.caption("These apply only while Links that open apps is set to Ask First."));
@@ -155,6 +154,7 @@ pub const Trusted = struct {
         self.print = print;
         c.gtk_list_box_remove_all(@ptrCast(self.list));
         self.forget();
+        c.gtk_widget_set_visible(self.list, @intFromBool(held.len > 0));
         for (held) |t| {
             const row = c.adw_action_row_new().?;
             var buf: [200]u8 = undefined;

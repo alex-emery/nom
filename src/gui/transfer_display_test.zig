@@ -245,6 +245,8 @@ test "the sidebar lists a block rex detaches until its row places it again, and 
     const settings_window = win.settings.?;
     const page = settings_window.hosts_page.?;
     c.gtk_list_box_select_row(@ptrCast(@alignCast(settings_window.sidebar)), c.gtk_list_box_get_row_at_index(@ptrCast(@alignCast(settings_window.sidebar)), 2));
+    try testing.expect(c.gtk_widget_get_visible(page.list) == 0);
+    try testing.expect(c.gtk_widget_get_visible(page.forwards) != 0);
     try testing.expectEqual(@as(usize, 1), page.targets.items.len);
     try testing.expect(page.targets.items[0].block.block.eql(.{ .uuid = mine.key.id }));
     try testing.expect(std.mem.indexOf(u8, std.mem.span(c.adw_action_row_get_subtitle(@ptrCast(rowAt(page.forwards, 0).?))), "This Computer") != null);
@@ -263,6 +265,7 @@ test "the sidebar lists a block rex detaches until its row places it again, and 
     try test_pointer.spinUntil(OwnGone{ .win = win, .tunnels = &tunnels, .block = .{ .uuid = mine.key.id } }, OwnGone.reached);
     try testing.expectEqual(@as(usize, 0), forwardRows(win));
     try testing.expectEqual(@as(usize, 0), page.targets.items.len);
+    try testing.expect(c.gtk_widget_get_visible(page.forwards) == 0);
     // The list that shows nom's block gone was asked after any close of
     // the other's, on the same connection: the other's still stands.
     try testing.expect(tunnels.has(theirs));

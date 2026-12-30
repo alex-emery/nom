@@ -5,10 +5,11 @@ const c = g.c;
 const theme = @import("../desk/theme.zig");
 const actions = @import("../desk/actions.zig");
 const api = @import("../rex/api.zig");
+const popover = @import("popover.zig");
 
 pub const Event = union(enum) {
     focus,
-    menu: *c.GtkWidget,
+    menu: popover.Anchor,
     /// A button pressed on the focused pane.
     act: actions.Action,
     sidebar,
@@ -145,9 +146,9 @@ pub const Header = struct {
         g.unref(css);
     }
 
-    fn menuPressed(_: *c.GtkGestureClick, _: c.gint, _: f64, _: f64, data: ?*anyopaque) callconv(.c) void {
+    fn menuPressed(press: *c.GtkGestureClick, _: c.gint, x: f64, y: f64, data: ?*anyopaque) callconv(.c) void {
         const self: *Header = @ptrCast(@alignCast(data));
-        self.calls.event(self.calls.ctx, self.block, .{ .menu = self.button });
+        self.calls.event(self.calls.ctx, self.block, .{ .menu = .pressed(press, x, y) });
     }
 
     pub fn set(self: *Header, text: []const u8, icon: [:0]const u8) void {

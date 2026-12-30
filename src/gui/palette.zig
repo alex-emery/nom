@@ -124,6 +124,7 @@ pub const Palette = struct {
     heading: *c.GtkWidget,
     entry: *c.GtkWidget,
     scroller: *c.GtkWidget,
+    scroll: *c.GtkAdjustment,
     list: *c.GtkWidget,
     footer: *c.GtkWidget,
     /// Go to Anything's segment bar.
@@ -163,6 +164,7 @@ pub const Palette = struct {
             .heading = c.gtk_label_new("").?,
             .entry = c.gtk_entry_new().?,
             .scroller = c.gtk_scrolled_window_new().?,
+            .scroll = undefined,
             .list = c.gtk_list_box_new().?,
             .footer = c.gtk_box_new(c.GTK_ORIENTATION_HORIZONTAL, 8).?,
             .bar = c.gtk_box_new(c.GTK_ORIENTATION_HORIZONTAL, 4).?,
@@ -183,6 +185,7 @@ pub const Palette = struct {
         c.gtk_widget_set_margin_start(self.heading, 9);
         c.gtk_box_append(@ptrCast(self.head), self.heading);
         c.gtk_widget_set_hexpand(self.entry, 1);
+        c.gtk_entry_set_icon_activatable(@ptrCast(self.entry), c.GTK_ENTRY_ICON_PRIMARY, 0);
         c.gtk_box_append(@ptrCast(self.head), self.entry);
         c.gtk_box_append(@ptrCast(self.root), self.head);
         c.gtk_box_append(@ptrCast(self.root), self.bar);
@@ -205,13 +208,17 @@ pub const Palette = struct {
         const focus = c.gtk_event_controller_focus_new().?;
         g.connect(focus, "leave", &onLeave, self);
         c.gtk_widget_add_controller(self.head, focus);
+        self.scroll = c.gtk_scrolled_window_get_vadjustment(@ptrCast(self.scroller)).?;
         fitHeight(self.scroller, 360);
+        const whole_rows = c.gtk_box_new(c.GTK_ORIENTATION_VERTICAL, 0).?;
+        c.gtk_widget_set_layout_manager(whole_rows, c.gtk_custom_layout_new(&heightForWidth, &measureRows, &allocateRows));
+        c.gtk_box_append(@ptrCast(whole_rows), self.scroller);
         c.gtk_widget_set_can_focus(self.list, 0);
         g.connect(self.list, "row-activated", &onRowActivated, self);
         c.gtk_scrolled_window_set_child(@ptrCast(self.scroller), self.list);
-        c.gtk_box_append(@ptrCast(self.root), self.scroller);
+        c.gtk_box_append(@ptrCast(self.root), whole_rows);
         c.gtk_widget_add_css_class(self.footer, "nom-palette-footer");
-        inline for (.{ "nom-palette-confirm", "nom-palette-count", "nom-palette-chord", "nom-palette-count", "nom-palette-chord" }) |class| {
+        inline for (.{ "nom-palette-confirm", "nom-palette-count", "nom-palette-key", "nom-palette-count", "nom-palette-key" }) |class| {
             const l = c.gtk_label_new("").?;
             c.gtk_widget_add_css_class(l, class);
             c.gtk_box_append(@ptrCast(self.footer), l);
@@ -225,6 +232,39 @@ pub const Palette = struct {
         c.gtk_scrolled_window_set_policy(@ptrCast(scroller), c.GTK_POLICY_NEVER, c.GTK_POLICY_AUTOMATIC);
         c.gtk_scrolled_window_set_max_content_height(@ptrCast(scroller), max);
         c.gtk_scrolled_window_set_propagate_natural_height(@ptrCast(scroller), 1);
+    }
+
+    fn heightForWidth(_: [*c]c.GtkWidget) callconv(.c) c.GtkSizeRequestMode {
+        return c.GTK_SIZE_REQUEST_HEIGHT_FOR_WIDTH;
+    }
+
+    fn measureRows(whole_rows: [*c]c.GtkWidget, orientation: c.GtkOrientation, for_size: c_int, least: [*c]c_int, natural: [*c]c_int, _: [*c]c_int, _: [*c]c_int) callconv(.c) void {
+        const scroller = c.gtk_widget_get_first_child(whole_rows).?;
+        c.gtk_widget_measure(scroller, orientation, for_size, least, natural, null, null);
+        if (orientation == c.GTK_ORIENTATION_VERTICAL) natural.* = rowsWithin(scroller, for_size, c.gtk_scrolled_window_get_max_content_height(@ptrCast(scroller)));
+        least.* = @min(least.*, natural.*);
+    }
+
+    fn allocateRows(whole_rows: [*c]c.GtkWidget, width: c_int, tall: c_int, baseline: c_int) callconv(.c) void {
+        const scroller = c.gtk_widget_get_first_child(whole_rows).?;
+        c.gtk_widget_allocate(scroller, width, rowsWithin(scroller, width, tall), baseline, null);
+    }
+
+    fn rowsWithin(scroller: *c.GtkWidget, width: c_int, room: c_int) c_int {
+        const list = c.gtk_viewport_get_child(@ptrCast(c.gtk_scrolled_window_get_child(@ptrCast(scroller)))).?;
+        var bottom: c_int = 0;
+        var whole: c_int = 0;
+        var at: c_int = 0;
+        while (c.gtk_list_box_get_row_at_index(@ptrCast(list), at)) |row| : (at += 1) {
+            for ([_]?*c.GtkWidget{ c.gtk_list_box_row_get_header(row), @ptrCast(row) }) |part| {
+                var tall: c_int = 0;
+                c.gtk_widget_measure(part orelse continue, c.GTK_ORIENTATION_VERTICAL, width, &tall, null, null, null);
+                bottom += tall;
+            }
+            if (bottom > room) break;
+            whole = bottom;
+        }
+        return if (whole == 0) @min(bottom, room) else whole;
     }
 
     fn wrapAnywhere(text: *c.GtkWidget) void {
@@ -322,8 +362,8 @@ pub const Palette = struct {
         c.gtk_label_set_text(@ptrCast(self.note), z(a, opts.note));
         c.gtk_label_set_xalign(@ptrCast(self.note), if (opts.record) 0.5 else 0);
         c.gtk_widget_set_visible(self.note_scroller, @intFromBool(opts.record or opts.note.len > 0));
-        c.gtk_widget_set_visible(self.scroller, @intFromBool(!opts.record and !(opts.pick_only and self.items.len == 0)));
-        c.gtk_editable_set_editable(@ptrCast(self.entry), @intFromBool(!opts.record));
+        c.gtk_entry_set_icon_from_icon_name(@ptrCast(self.entry), c.GTK_ENTRY_ICON_PRIMARY, if (self.asks_text) null else "system-search-symbolic");
+        c.gtk_widget_set_visible(c.gtk_widget_get_parent(self.scroller), @intFromBool(!opts.record and !(opts.pick_only and self.items.len == 0)));
         self.open = true;
         self.replaceBuffer();
         c.gtk_editable_set_text(@ptrCast(self.entry), (a.dupeSentinel(u8, opts.value, 0) catch return).ptr);
@@ -405,6 +445,11 @@ pub const Palette = struct {
     }
 
     fn filter(self: *Palette) void {
+        c.gtk_adjustment_set_value(self.scroll, 0);
+        self.fill(null);
+    }
+
+    fn fill(self: *Palette, kept: ?usize) void {
         self.empty();
         const query = g.editableText(self.entry);
         c.gtk_list_box_set_header_func(@ptrCast(self.list), if (self.opts.root and query.len == 0) null else &header, self, null);
@@ -437,7 +482,7 @@ pub const Palette = struct {
                 self.other = true;
             }
         }
-        var highlighted = ranking.highlight(query, self.shown, self.ticks);
+        var highlighted = kept orelse ranking.highlight(query, self.shown, self.ticks);
         if (self.opts.box == .port) {
             const port = prompts.portChoice(query, self.shown, self.items, &buf);
             if (port.extra) |r| {
@@ -461,8 +506,9 @@ pub const Palette = struct {
             if (multiple) "Ctrl+Return" else "Return",
         };
         var child = c.gtk_widget_get_first_child(self.footer);
-        for (words) |w| {
+        for (words, 0..) |w, at| {
             c.gtk_label_set_text(@ptrCast(child), z(self.arena.allocator(), w));
+            c.gtk_widget_set_visible(child, @intFromBool(at == 0 or w.len > 0));
             child = c.gtk_widget_get_next_sibling(child);
         }
     }
@@ -585,6 +631,10 @@ pub const Palette = struct {
         const row = c.gtk_list_box_get_row_at_index(@ptrCast(self.list), @intCast(index)) orelse return;
         c.gtk_list_box_select_row(@ptrCast(self.list), row);
         g.reveal(@ptrCast(row));
+        if (c.gtk_widget_get_height(@ptrCast(row)) == 0) return;
+        const page = c.gtk_adjustment_get_page_size(self.scroll);
+        const end = rowsWithin(self.scroller, c.gtk_widget_get_width(self.list), @intFromFloat(c.gtk_adjustment_get_value(self.scroll) + page));
+        c.gtk_adjustment_set_value(self.scroll, @as(f64, @floatFromInt(end)) - page);
     }
 
     pub fn pick(self: *Palette, at: ?usize) void {
@@ -605,8 +655,7 @@ pub const Palette = struct {
             const index = self.shown[i];
             if (!self.opts.multiple) return self.closeWith(.{ .chosen = index });
             self.ticks[index] = !self.ticks[index];
-            self.filter();
-            return self.select(i);
+            return self.fill(i);
         };
         if (self.opts.folders) return self.closeWith(.here);
         const text = g.editableText(self.entry);
@@ -644,6 +693,7 @@ pub const Palette = struct {
 
     fn onChanged(_: *c.GtkEditable, data: ?*anyopaque) callconv(.c) void {
         const self: *Palette = @ptrCast(@alignCast(data));
+        if (self.open and self.opts.record and g.editableText(self.entry).len > 0) return c.gtk_editable_set_text(@ptrCast(self.entry), "");
         if (self.open) self.filter();
     }
 

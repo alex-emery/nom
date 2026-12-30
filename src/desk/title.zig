@@ -33,29 +33,34 @@ pub fn termTitle(f: *const store.Facts, prefer_generated: bool) []const u8 {
 /// name, which the sidebar shows grey.
 pub const Tab = struct { name: []const u8, dir: []const u8 = "" };
 
-/// A tab's title: its name, else the focused pane's name or title, else
-/// the program with its directory, else the directory, else the default.
 pub fn tabParts(w: *const api.Window, facts: ?*const store.Facts, prefer_generated: bool, buf: *Buf, dir_buf: *Buf) Tab {
     if (windowNamed(w)) return .{ .name = cut(w.label, buf) };
+    if (running(facts, prefer_generated, buf, dir_buf)) |parts| return parts;
     const focused = if (w.focused_block_id) |id| w.block(id) else null;
-    return paneParts(focused, facts, w.label, prefer_generated, buf, dir_buf);
+    return named(focused, buf) orelse .{ .name = cut(w.label, buf) };
 }
 
 pub fn reportParts(w: *const api.Window, b: *const api.Block, facts: ?*const store.Facts, prefer_generated: bool, buf: *Buf, dir_buf: *Buf) Tab {
     if (w.blockCount() == 1) return tabParts(w, facts, prefer_generated, buf, dir_buf);
-    return paneParts(b, facts, b.label, prefer_generated, buf, dir_buf);
+    return named(b, buf) orelse running(facts, prefer_generated, buf, dir_buf) orelse .{ .name = cut(b.label, buf) };
 }
 
-fn paneParts(b: ?*const api.Block, facts: ?*const store.Facts, unnamed: []const u8, prefer_generated: bool, buf: *Buf, dir_buf: *Buf) Tab {
-    if (b) |held| if (blockNamed(held)) return .{ .name = cut(held.label, buf) };
-    if (facts) |f| {
-        const set = termTitle(f, prefer_generated);
-        if (set.len > 0) return .{ .name = cut(set, buf) };
-        const dir = directory(f, dir_buf);
-        if (f.process.len > 0) return .{ .name = cut(f.process, buf), .dir = dir };
-        if (dir.len > 0) return .{ .name = dir };
-    }
-    return .{ .name = cut(unnamed, buf) };
+fn named(b: ?*const api.Block, buf: *Buf) ?Tab {
+    const held = b orelse return null;
+    return if (blockNamed(held)) .{ .name = cut(held.label, buf) } else null;
+}
+
+fn running(facts: ?*const store.Facts, prefer_generated: bool, buf: *Buf, dir_buf: *Buf) ?Tab {
+    const f = facts orelse return null;
+    const set = termTitle(f, prefer_generated);
+    if (set.len > 0) return .{ .name = cut(set, buf) };
+    const dir = directory(f, dir_buf);
+    if (f.process.len > 0) return .{ .name = cut(displayName(f.process), buf), .dir = dir };
+    return if (dir.len > 0) .{ .name = dir } else null;
+}
+
+pub fn displayName(process: []const u8) []const u8 {
+    return if (std.mem.eql(u8, icons[known(&.{process})].name, "neovim")) "Neovim" else process;
 }
 
 /// The two parts on one line, as a notification names the tab.
@@ -74,7 +79,7 @@ pub fn pane(b: *const api.Block, facts: ?*const store.Facts, prefer_generated: b
     if (facts) |f| {
         const set = termTitle(f, prefer_generated);
         if (set.len > 0) return cut(set, buf);
-        if (f.process.len > 0) return cut(f.process, buf);
+        if (f.process.len > 0) return cut(displayName(f.process), buf);
     }
     return cut(b.label, buf);
 }
@@ -192,7 +197,7 @@ fn rowOf(program: []const u8) ?usize {
 const testing = std.testing;
 const fixture = @import("fixture.zig");
 
-test "a tab's title: its name, else the focused pane's name or title, else process and directory, else the default" {
+test "a tab's title: its name, else the focused pane's title, else process and directory, else that pane's name, else the default" {
     var buf: Buf = undefined;
     const default = fixture.testWindow("Window abcdef12");
     var f: store.Facts = .{ .process = @constCast("zsh"), .cwd = @constCast("/home/a/src"), .home = @constCast("/home/a") };
@@ -217,7 +222,14 @@ test "a tab's title: its name, else the focused pane's name or title, else proce
     try testing.expectEqualStrings("vim notes.md", tab(&default, &f, false, &buf));
     f.title_owner = @constCast("nvim");
     try testing.expectEqualStrings("vim notes.md", tab(&default, &f, true, &buf));
-    // The focused pane's given name beats its title; rex's defaults don't.
+    f.process = @constCast("nvim");
+    f.title_owner = @constCast("");
+    f.title = @constCast("");
+    try testing.expectEqualStrings("Neovim /srv/www", tab(&default, &f, true, &buf));
+    f.process = @constCast("zsh");
+    f.title_owner = @constCast("nvim");
+    f.title = @constCast("vim notes.md");
+    // The focused pane's title beats its given name; rex's defaults are no name.
     var blocks = [_]api.Block{ .{ .block_id = api.testId(api.BlockId, 1), .label = "lane" }, .{ .block_id = api.testId(api.BlockId, 0xabcdef12), .label = "shell", .flavor = "com.superlogical.terminal.shell" } };
     const layers = [_]api.Layer{.{ .kind = "tiled", .blocks = &blocks }};
     var split = fixture.testWindow("Window abcdef12");
@@ -227,7 +239,12 @@ test "a tab's title: its name, else the focused pane's name or title, else proce
     blocks[1].label = "Block abcdef12";
     try testing.expectEqualStrings("vim notes.md", tab(&split, &f, true, &buf));
     split.focused_block_id = blocks[0].block_id;
-    try testing.expectEqualStrings("lane", tab(&split, &f, true, &buf));
+    try testing.expectEqualStrings("vim notes.md", tab(&split, &f, true, &buf));
+    f.title = @constCast("");
+    try testing.expectEqualStrings("zsh /srv/www", tab(&split, &f, true, &buf));
+    try testing.expectEqualStrings("lane", tab(&split, &.{}, true, &buf));
+    try testing.expectEqualStrings("lane", tab(&split, null, true, &buf));
+    f.title = @constCast("vim notes.md");
     split.label = "editor";
     var pane_dir: Buf = undefined;
     try testing.expectEqualStrings("lane", reportParts(&split, &blocks[0], &f, true, &buf, &pane_dir).name);
@@ -248,6 +265,8 @@ test "a pane's name: the name given it, else its title, else its program; a prog
     try testing.expectEqualStrings("deploy", pane(&b, &f, false, &buf));
     b.label = "lane";
     try testing.expectEqualStrings("lane", pane(&b, &f, true, &buf));
+    b.label = "shell";
+    try testing.expectEqualStrings("Neovim", pane(&b, &.{ .process = @constCast("nvim") }, true, &buf));
     const Case = struct { argv0: []const u8 = "", process: []const u8, want: []const u8 };
     const cases = [_]Case{
         .{ .process = "ssh", .want = "nom-program-remote-symbolic" },

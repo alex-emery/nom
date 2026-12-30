@@ -1,4 +1,4 @@
-//! The command palette's ranking: which items hold the typed words, in the title, as its initials or in the hidden words, and which titles only match loosely, the letters each match marks, and the list, the rows under each group and heading together, the groups by their best row, the Command Palette's shorter titles first, and the row a list highlights.
+//! The command palette's ranking: which items hold the typed words, in the title, as its initials or in the hidden words, and which titles only match loosely, the letters each match marks, and the list, the rows under each group and heading together, the groups by their best row, Tabs ahead of those that hold the words as well, the Command Palette's shorter titles first, and the row a list highlights.
 const std = @import("std");
 
 pub const Group = enum { tabs, sessions, commands };
@@ -124,7 +124,7 @@ fn wordStart(text: []const u8, i: usize) bool {
 }
 
 /// A heading's rows, and a session's under it, stay together, each
-/// run placed by its best match, and rows under no heading follow the
+/// run placed by its best match, Tabs ahead of those that hold the words as well, and rows under no heading follow the
 /// headed ones (gui/palette.zig header). With no segment, the Command Palette's list, an empty query
 /// keeps the commands only; with one, Go to Anything's,
 /// Change Session's or Change Shortcut's, it keeps that segment's items,
@@ -152,6 +152,9 @@ pub fn rank(a: std.mem.Allocator, query: []const u8, items: []const Item, segmen
             const ix = all[x.index];
             const iy = all[y.index];
             if ((ix.head.len == 0) != (iy.head.len == 0)) return iy.head.len == 0;
+            const xt = tierTabsFirst(ix.group, x.best[0]);
+            const yt = tierTabsFirst(iy.group, y.best[0]);
+            if (xt != yt) return xt > yt;
             for (x.best, y.best, x.first, y.first) |xb, yb, xf, yf| {
                 if (xb != yb) return xb > yb;
                 if (xf != yf) return xf < yf;
@@ -170,6 +173,12 @@ pub fn rank(a: std.mem.Allocator, query: []const u8, items: []const Item, segmen
     return out;
 }
 
+fn tierTabsFirst(group: Group, best: u32) u32 {
+    if (best < words_hold) return 0;
+    const tier_top = if (best > title_initials) title_holds else best;
+    return tier_top - @intFromBool(group != .tabs);
+}
+
 /// Whether two items share a run: level 0 their group and heading, level 1
 /// their session under it too.
 fn sameRun(x: Item, y: Item, level: usize) bool {
@@ -185,14 +194,14 @@ pub fn highlight(query: []const u8, shown: []const usize, ticked: []const bool) 
     return 0;
 }
 
-test "a query keeps the rows it spells in order, word starts and title matches first, a title that holds the typed words above one whose initials they are, then hidden words, then a title that only matches loosely, hidden words matching only from a word's start as typed but in Go to Anything and Change Session, where a word's middle matches last, a setting only by its words and last on a tie, a switch never first while another row holds the words, the groups go by their best row, one with only loose matches last, a shorter title first under headings, counted in characters, among long ones too and never below a keyword match, but in no segment, an empty query lists the commands in list order, the winning pass's letters are marked, a segment ranks its matches under their headings, and a list highlights its first ticked row while the query is empty" {
+test "a query keeps the rows it spells in order, word starts and title matches first, a title that holds the typed words above one whose initials they are, then hidden words, then a title that only matches loosely, hidden words matching only from a word's start as typed but in Go to Anything and Change Session, where a word's middle matches last, a setting only by its words and last on a tie, a switch never first while another row holds the words, the groups go by their best row, Tabs ahead of those holding the words as well but not of better loose matches, one with only loose matches last, a shorter title first under headings, counted in characters, among long ones too and never below a keyword match, but in no segment, an empty query lists the commands in list order, the winning pass's letters are marked, a segment ranks its matches under their headings, and a list highlights its first ticked row while the query is empty" {
     const items = [_]Item{
         .{ .title = "Show Previous Tab", .words = "client.tab.previous" },
         .{ .title = "Split Pane Right", .words = "pane split terminal divide new right pane.split.right" },
         .{ .title = "Rename Pane", .words = "pane.rename" },
         .{ .title = "Close Tab", .words = "client.tab.close" },
         .{ .title = "nom-bench", .detail = "rig", .group = .sessions },
-        .{ .title = "bench49", .detail = "rig › nom-bench", .words = "rig", .group = .tabs },
+        .{ .title = "bench49 log watch", .detail = "rig › nom-bench", .words = "rig", .group = .tabs },
         .{ .title = "Change Animation Style", .words = "spring preset srgb", .setting = .asks },
     };
     const a = std.testing.allocator;
@@ -207,18 +216,18 @@ test "a query keeps the rows it spells in order, word starts and title matches f
     try Ranked.is("spr", &items, null, &.{ 1, 6, 0 });
     try Ranked.is("pr", &items, null, &.{ 0, 6, 1 });
     try Ranked.is("sr", &items, null, &.{ 6, 1, 0 });
-    try Ranked.is("ig", &items, null, &.{1});
+    try Ranked.is("gh", &items, null, &.{ 1, 5 });
     try Ranked.is("close tab", &items, null, &.{3});
     try Ranked.is("client", &items, null, &.{ 0, 3 });
     try Ranked.is("", &items, null, &.{ 0, 1, 2, 3 });
     try std.testing.expect(score("xyz", "Zoom Pane") == null);
     try Ranked.is("divide", &items, null, &.{1});
-    try Ranked.is("bench", &items, null, &.{ 4, 5 });
+    try Ranked.is("bench", &items, null, &.{ 5, 4 });
     const headed = [_]Item{
         .{ .title = "Split Pane Best Fit", .head = "Pane" },
         .{ .title = "Enable Dark", .head = "Commands", .setting = .flips },
         .{ .title = "Balance Splits", .head = "Pane" },
-        .{ .title = "split notes", .head = "Tabs", .group = .tabs },
+        .{ .title = "split notes from monday", .words = "box ~/dark", .head = "Tabs", .group = .tabs },
         .{ .title = "Show Dark Folders", .head = "Files" },
         .{ .title = "Reveal", .words = "dark", .head = "Files" },
         .{ .title = "Undo", .words = "split", .head = "Pane" },
@@ -226,7 +235,7 @@ test "a query keeps the rows it spells in order, word starts and title matches f
         .{ .title = "Edit Host…", .head = "Commands" },
     };
     try Ranked.is("split", &headed, null, &.{ 3, 2, 0, 6 });
-    try Ranked.is("dark", &headed, null, &.{ 4, 5, 1 });
+    try Ranked.is("dark", &headed, null, &.{ 4, 5, 1, 3 });
     try Ranked.is("host", &headed, null, &.{ 8, 7 });
     try Ranked.is("", &headed, null, &.{ 0, 2, 4, 5, 6, 7, 8 });
     const long = [_]Item{

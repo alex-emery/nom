@@ -15,4 +15,4 @@ run = "python3 -I -B -m unittest discover -s tests/gui -p 'test_*.py' && zig bui
 
 [tasks.fmt]
 description = "Check formatting"
-run = "zig fmt --check build.zig src"
+run = "zig fmt --check build.zig src tools"

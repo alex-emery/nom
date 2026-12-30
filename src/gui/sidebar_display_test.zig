@@ -801,7 +801,7 @@ test "sidebar rows share one lead and one end column, a title runs on into an en
     var css_errors: u32 = 0;
     g.connect(style.provider, "parsing-error", &cssError, &css_errors);
     const plain: theme.Theme = .{};
-    var chrome: Style.Look = .{ .palette = plain.chromePalette(), .terminal = plain.background, .sidebar_px = 14, .highlight = .{ .rgb = 0x3584e4, .percent = 100 }, .inactive_content = 70, .inactive_surface = 70, .motion_ms = 150 };
+    var chrome: Style.Look = .{ .palette = plain.chromePalette(), .tint = false, .terminal = plain.background, .sidebar_px = 14, .highlight = .{ .rgb = 0x3584e4, .percent = 100 }, .inactive_content = 70, .inactive_surface = 70, .motion_ms = 150 };
     style.apply(chrome);
     chrome.motion_ms = 0;
     style.apply(chrome);
@@ -1387,13 +1387,19 @@ test "Alt held on a real window lights the digits of the sidebar's tabs or the t
     // each item's chord beside it.
     const first_tab = c.gtk_list_box_get_row_at_index(@ptrCast(list), window_head_rows).?;
     const first_key = win.listed.rows[window_head_rows].key;
-    _ = win.sidebar.calls.event(win.sidebar.calls.ctx, .{ .menu = .{ .key = first_key, .anchor = @ptrCast(first_tab) } });
+    _ = win.sidebar.calls.event(win.sidebar.calls.ctx, .{ .menu = .{ .key = first_key, .at = .{ .widget = @ptrCast(first_tab) } } });
     try test_pointer.spinUntil(PopoverUp{ .window = win }, PopoverUp.reached);
     try dark.expect();
-    var accel: ?[*:0]u8 = null;
-    c.g_object_get(@ptrCast(test_rig.find(win.popovers.menu, .{ .item = "Mark as Unread" }) orelse return error.TestNoItem), "accel", &accel, @as(?*anyopaque, null));
-    defer c.g_free(accel);
-    try testing.expectEqualStrings("<Control><Shift><Alt>u", std.mem.span(accel orelse return error.TestNoAccel));
+    try test_rig.framesPainted(win.window);
+    const under = try test_rig.boundsIn(@ptrCast(first_tab), win.window);
+    try testing.expect((try test_rig.placedAt(win, win.popovers.menu)).origin.y >= under.origin.y + under.size.height - 1);
+    const chord_shown = test_rig.find(test_rig.find(win.popovers.menu, .{ .item = "Mark as Unread" }).?, .{ .label = "Ctrl+Shift+Alt+U" }) orelse return error.TestNoChord;
+    try testing.expectEqual(win.chrome().chromePalette().muted, colourOf(chord_shown));
+    for ([_][2][]const u8{ .{ "Move Tab Up", "Ctrl+Shift+Page Up" }, .{ "Close Tab", "Ctrl+Shift+Alt+W" } }) |chord| {
+        const item = test_rig.find(win.popovers.menu, .{ .item = chord[0] }) orelse return error.TestNoItem;
+        errdefer std.debug.print("the menu item {s}\n", .{chord[0]});
+        try testing.expect(test_rig.says(item, chord[1]));
+    }
     win.popovers.close(.menu);
     try test_pointer.spinUntil(lit, EndsAre.reached);
     win.popovers.openAsk(.{ .widget = list }, c.gtk_label_new("ask").?);

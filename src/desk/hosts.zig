@@ -1,4 +1,4 @@
-//! A host's stage, up, connecting, reconnecting, failed or paused, from its link's state; its trouble in words, Rex.app's where it has them, the notice on a pane whose host isn't up, what a question from ssh asks and the words that say so, its row's pill, when the window offers to start the local server, the own server's socket and the command that starts it, what Settings asks ssh-add about the ssh agent and says of it, Settings › Remote Hosts' rows and the order a drop gives them, and a host row's menu.
+//! A host's stage, up, connecting, reconnecting, failed or paused, from its link's state; its trouble in words, Rex.app's where it has them, the notice on a pane whose host isn't up, what a question from ssh asks, when it is too old to answer into, whether the box a press waits for opens and the words that say so, its row's pill, when the window offers to start the local server, the own server's socket and the command that starts it, what Settings asks ssh-add about the ssh agent and says of it, Settings › Remote Hosts' rows and the order a drop gives them, and a host row's menu.
 const std = @import("std");
 const store = @import("store.zig");
 const actions = @import("actions.zig");
@@ -43,6 +43,7 @@ pub fn stage(h: *const store.Host) Stage {
 }
 
 pub const login_notice_after_ns = 2 * std.time.ns_per_s;
+pub const question_stale_after_ns = 90 * std.time.ns_per_s;
 pub const login_title = "This Host Is Waiting";
 pub const login_details = "Details\u{2026}";
 
@@ -77,6 +78,22 @@ fn loginLine(text: []const u8) []const u8 {
     return "";
 }
 
+pub fn stale(q: *const store.Question, asleep_now_ns: u64) bool {
+    return asleep_now_ns -| q.asked_ns >= question_stale_after_ns;
+}
+
+pub const Awaited = enum { keep, open, drop };
+
+pub fn awaited(h: *const store.Host, boxed: bool) Awaited {
+    if (h.question != null) return if (boxed) .drop else .open;
+    if (h.login != null) return .drop;
+    return switch (h.conn) {
+        .up, .paused => .drop,
+        .connecting => .keep,
+        .down => |d| if (d.retried == h.link.line.retries.load(.acquire)) .drop else .keep,
+    };
+}
+
 pub const Asks = enum { password, passphrase, host_key, server, ssh };
 
 pub fn asksOf(confirms: bool, text: []const u8, whole: bool) Asks {
@@ -93,11 +110,20 @@ fn passwordLogin(text: []const u8) ?[]const u8 {
     return if (at == 0 or at + 1 == login.len or std.mem.indexOfAny(u8, login, " \n") != null) null else login;
 }
 
-fn triedAgain(asks: Asks) []const u8 {
-    return switch (asks) {
-        .password => "That password didn\u{2019}t work.",
-        .passphrase => "That passphrase didn\u{2019}t work.",
-        .host_key, .server, .ssh => "That answer didn\u{2019}t work.",
+fn askedAgain(q: *const store.Question) ?[]const u8 {
+    return switch (q.why) {
+        .first => null,
+        .wrong_answer => switch (q.asks) {
+            .password => "That password didn\u{2019}t work.",
+            .passphrase => "That passphrase didn\u{2019}t work.",
+            .host_key, .server, .ssh => "That answer didn\u{2019}t work.",
+        },
+        .timed_out => switch (q.asks) {
+            .password => "The login timed out. Enter the password again.",
+            .passphrase => "The login timed out. Enter the passphrase again.",
+            .host_key => "The login timed out. Trust its host key again.",
+            .server, .ssh => "The login timed out. Answer the question again.",
+        },
     };
 }
 
@@ -120,14 +146,15 @@ pub const AnswerBox = struct { placeholder: []const u8, note: []const u8 };
 pub fn answerBox(a: std.mem.Allocator, h: *const store.Host, q: *const store.Question) !AnswerBox {
     const login = if (q.asks == .password) passwordLogin(q.text).? else "";
     const user = if (std.mem.lastIndexOfScalar(u8, login, '@')) |at| login[0..at] else endpoint.sshUser(q.address);
+    const again = askedAgain(q);
     const note = try std.mem.concat(a, u8, &.{
         "Sign in to ",
         h.name,
         if (user != null) " as " else "",
         user orelse "",
         ".",
-        if (q.again) "\n" else "",
-        if (q.again) triedAgain(q.asks) else "",
+        if (again != null) "\n" else "",
+        again orelse "",
         if (q.asks == .password) "" else "\n\n",
         if (q.asks == .server) h.name else if (q.asks == .ssh) "ssh" else "",
         if (q.asks == .server or q.asks == .ssh) " asks:\n" else "",
@@ -166,7 +193,7 @@ pub fn pillOf(h: *const store.Host) Pill {
 }
 
 pub fn waitNotice(h: *const store.Host) ?toasts.Toast {
-    if (h.question) |q| return .{ .key = .{ .host_waiting = h.handle }, .icon = .key, .title = h.name, .body = if (q.again) triedAgain(q.asks) else switch (q.asks) {
+    if (h.question) |*q| return .{ .key = .{ .host_waiting = h.handle }, .icon = .key, .title = h.name, .body = askedAgain(q) orelse switch (q.asks) {
         .password => "Waiting for a password",
         .host_key => trust_line,
         .passphrase, .server, .ssh => "Waiting for an answer",
@@ -192,7 +219,8 @@ pub fn trouble(a: std.mem.Allocator, h: *const store.Host, address: []const u8, 
     if (h.question) |*q| {
         const title = try std.fmt.allocPrint(a, "{s} Needs Your Answer", .{h.name});
         const line = try wants(a, h, q);
-        return .{ .title = title, .page_title = title, .page_icon = key_icon, .body = if (q.again) triedAgain(q.asks) else line, .detail = if (q.again) line else "", .details = if (h.beenUp()) pillOf(h).label() else "Finish Setup\u{2026}" };
+        const again = askedAgain(q);
+        return .{ .title = title, .page_title = title, .page_icon = key_icon, .body = again orelse line, .detail = if (again != null) line else "", .details = if (h.beenUp()) pillOf(h).label() else "Finish Setup\u{2026}" };
     }
     if (loginTold(h)) {
         const title = try std.fmt.allocPrint(a, "{s} to {s}", .{ if (h.ever_up) "Reconnecting" else "Connecting", if (own) "Rex Server" else h.name });
@@ -1055,7 +1083,7 @@ test "hosts: Settings › Remote Hosts lists every listed host in the person's o
     try testing.expectEqualDeep(@as([]const []const u8, &.{ "host:g", "host:b", "host:s", "host:a" }), try moved(a, order, "host:a", "host:nowhere"));
 }
 
-test "a question from ssh is told apart by its text; the notice, the page, the pill and the box say what is wanted, whose words they are and that an answer didn't work, a first setup's button its own, a login's words giving way" {
+test "a question from ssh is told apart by its text; the notice, the page, the pill and the box say what is wanted, whose words they are and that an answer didn't work or the login timed out, a first setup's button its own, a login's words giving way; a question is stale 90 s after it was asked, and the box a press on a stale one waits for opens at the next question alone, unless something bars it, ssh shows a login, or that attempt connects or fails" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -1091,19 +1119,24 @@ test "a question from ssh is told apart by its text; the notice, the page, the p
     s.been_up = .{};
     var h: store.Host = .{ .store = &s, .name = @constCast("studio"), .listed_id = @constCast("host:studio"), .link = undefined, .handle = @fromBackingInt(1), .conn = .connecting };
     const signs_in = "Sign in to studio as me.";
-    for ([_]struct { asks: Asks, text: []const u8, again: bool = false, address: []const u8 = me, notice: []const u8, body: []const u8, detail: []const u8 = "", pill: Pill = .sign_in, placeholder: []const u8, note: []const u8 }{
+    for ([_]struct { asks: Asks, text: []const u8, why: @FieldType(store.Question, "why") = .first, address: []const u8 = me, notice: []const u8, body: []const u8, detail: []const u8 = "", pill: Pill = .sign_in, placeholder: []const u8, note: []const u8 }{
         .{ .asks = .password, .text = "me@studio.lan's password:", .notice = "Waiting for a password", .body = "Enter the password for me@studio.lan.", .placeholder = "Password", .note = signs_in },
-        .{ .asks = .password, .text = "me@studio.lan's password:", .again = true, .notice = "That password didn\u{2019}t work.", .body = "That password didn\u{2019}t work.", .detail = "Enter the password for me@studio.lan.", .placeholder = "Password", .note = signs_in ++ "\nThat password didn\u{2019}t work." },
+        .{ .asks = .password, .text = "me@studio.lan's password:", .why = .wrong_answer, .notice = "That password didn\u{2019}t work.", .body = "That password didn\u{2019}t work.", .detail = "Enter the password for me@studio.lan.", .placeholder = "Password", .note = signs_in ++ "\nThat password didn\u{2019}t work." },
         .{ .asks = .password, .text = "you@192.0.2.7's password:", .address = "ssh://studio", .notice = "Waiting for a password", .body = "Enter the password for you@192.0.2.7.", .placeholder = "Password", .note = "Sign in to studio as you." },
         .{ .asks = .passphrase, .text = passphrase, .notice = "Waiting for an answer", .body = "Enter the passphrase for /home/me/.ssh/id_ed25519.", .placeholder = "Passphrase", .note = signs_in ++ "\n\n" ++ passphrase },
-        .{ .asks = .passphrase, .text = passphrase, .again = true, .notice = "That passphrase didn\u{2019}t work.", .body = "That passphrase didn\u{2019}t work.", .detail = "Enter the passphrase for /home/me/.ssh/id_ed25519.", .placeholder = "Passphrase", .note = signs_in ++ "\nThat passphrase didn\u{2019}t work.\n\n" ++ passphrase },
+        .{ .asks = .passphrase, .text = passphrase, .why = .wrong_answer, .notice = "That passphrase didn\u{2019}t work.", .body = "That passphrase didn\u{2019}t work.", .detail = "Enter the passphrase for /home/me/.ssh/id_ed25519.", .placeholder = "Passphrase", .note = signs_in ++ "\nThat passphrase didn\u{2019}t work.\n\n" ++ passphrase },
         .{ .asks = .host_key, .text = host_key, .notice = "Trust its host key to keep connecting.", .body = "Trust its host key to keep connecting.", .pill = .answer, .placeholder = "This Host Is Waiting", .note = signs_in ++ "\n\n" ++ host_key },
         .{ .asks = .server, .text = code, .notice = "Waiting for an answer", .body = "Answer the question from ssh for studio.", .placeholder = "Answer", .note = signs_in ++ "\n\nstudio asks:\n" ++ code },
-        .{ .asks = .server, .text = code, .again = true, .notice = "That answer didn\u{2019}t work.", .body = "That answer didn\u{2019}t work.", .detail = "Answer the question from ssh for studio.", .placeholder = "Answer", .note = signs_in ++ "\nThat answer didn\u{2019}t work.\n\nstudio asks:\n" ++ code },
+        .{ .asks = .server, .text = code, .why = .wrong_answer, .notice = "That answer didn\u{2019}t work.", .body = "That answer didn\u{2019}t work.", .detail = "Answer the question from ssh for studio.", .placeholder = "Answer", .note = signs_in ++ "\nThat answer didn\u{2019}t work.\n\nstudio asks:\n" ++ code },
+        .{ .asks = .password, .text = "me@studio.lan's password:", .why = .timed_out, .notice = "The login timed out. Enter the password again.", .body = "The login timed out. Enter the password again.", .detail = "Enter the password for me@studio.lan.", .placeholder = "Password", .note = signs_in ++ "\nThe login timed out. Enter the password again." },
+        .{ .asks = .passphrase, .text = passphrase, .why = .timed_out, .notice = "The login timed out. Enter the passphrase again.", .body = "The login timed out. Enter the passphrase again.", .detail = "Enter the passphrase for /home/me/.ssh/id_ed25519.", .placeholder = "Passphrase", .note = signs_in ++ "\nThe login timed out. Enter the passphrase again.\n\n" ++ passphrase },
+        .{ .asks = .host_key, .text = host_key, .why = .timed_out, .notice = "The login timed out. Trust its host key again.", .body = "The login timed out. Trust its host key again.", .detail = "Trust its host key to keep connecting.", .pill = .answer, .placeholder = "This Host Is Waiting", .note = signs_in ++ "\nThe login timed out. Trust its host key again.\n\n" ++ host_key },
+        .{ .asks = .server, .text = code, .why = .timed_out, .notice = "The login timed out. Answer the question again.", .body = "The login timed out. Answer the question again.", .detail = "Answer the question from ssh for studio.", .placeholder = "Answer", .note = signs_in ++ "\nThe login timed out. Answer the question again.\n\nstudio asks:\n" ++ code },
+        .{ .asks = .ssh, .text = "PIN:", .why = .timed_out, .address = "ssh://studio.lan", .notice = "The login timed out. Answer the question again.", .body = "The login timed out. Answer the question again.", .detail = "Answer the question from ssh for studio.", .placeholder = "Answer", .note = "Sign in to studio.\nThe login timed out. Answer the question again.\n\nssh asks:\nPIN:" },
         .{ .asks = .ssh, .text = "PIN:", .address = "ssh://studio.lan", .notice = "Waiting for an answer", .body = "Answer the question from ssh for studio.", .placeholder = "Answer", .note = "Sign in to studio.\n\nssh asks:\nPIN:" },
     }, 0..) |case, i| {
         errdefer std.debug.print("question case {d}\n", .{i});
-        h.question = .{ .serial = 1, .address = case.address, .asks = case.asks, .again = case.again, .text = @constCast(case.text) };
+        h.question = .{ .serial = 1, .address = case.address, .asks = case.asks, .why = case.why, .asked_ns = 0, .text = @constCast(case.text) };
         const notice = waitNotice(&h).?;
         try testing.expectEqualStrings("studio", notice.title);
         try testing.expectEqualStrings(case.notice, notice.body);
@@ -1134,4 +1167,31 @@ test "a question from ssh is told apart by its text; the notice, the page, the p
     h.question = null;
     try testing.expectEqualStrings("check", waitNotice(&h).?.body);
     try testing.expectEqual(.none, pillOf(&h));
+
+    const asked: store.Question = .{ .serial = 1, .address = me, .asks = .password, .why = .first, .asked_ns = 5, .text = &.{} };
+    try testing.expect(!stale(&asked, 5 + 90 * std.time.ns_per_s - 1));
+    try testing.expect(stale(&asked, 5 + 90 * std.time.ns_per_s));
+
+    var link: @import("../rex/host.zig").Host = undefined;
+    link.line.retries = .init(2);
+    h.link = &link;
+    const taken: store.Conn = .{ .down = .{ .reason = .ssh_unreachable, .since_wall_ms = 5, .retried = 2 } };
+    const older: store.Conn = .{ .down = .{ .reason = .ssh_unreachable, .since_wall_ms = 5, .retried = 1 } };
+    for ([_]struct { conn: store.Conn = .connecting, question: bool = false, login: bool = false, barred: bool = false, want: Awaited }{
+        .{ .want = .keep },
+        .{ .conn = older, .want = .keep },
+        .{ .question = true, .want = .open },
+        .{ .question = true, .conn = taken, .want = .open },
+        .{ .question = true, .barred = true, .want = .drop },
+        .{ .login = true, .want = .drop },
+        .{ .conn = taken, .want = .drop },
+        .{ .conn = .up, .want = .drop },
+        .{ .conn = .paused, .want = .drop },
+    }, 0..) |case, i| {
+        errdefer std.debug.print("awaited case {d}\n", .{i});
+        h.conn = case.conn;
+        h.question = if (case.question) asked else null;
+        h.login = if (case.login) .{ .text = @constCast("check"), .since_ns = 0 } else null;
+        try testing.expectEqual(case.want, awaited(&h, case.barred));
+    }
 }

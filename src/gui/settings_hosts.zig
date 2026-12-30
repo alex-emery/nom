@@ -54,7 +54,6 @@ pub const Page = struct {
         const self = win.alloc.create(Page) catch return null;
         const box = c.gtk_box_new(c.GTK_ORIENTATION_VERTICAL, 12).?;
         const list = settings_ui.boxedList(&.{});
-        settings_ui.placeholder(list, "No remote hosts", 16);
         const add = c.gtk_button_new_with_label("Add Remote Host\u{2026}").?;
         c.gtk_widget_set_halign(add, c.GTK_ALIGN_END);
         c.gtk_box_append(@ptrCast(box), list);
@@ -64,7 +63,6 @@ pub const Page = struct {
         c.gtk_widget_add_css_class(heading, "heading");
         c.gtk_box_append(@ptrCast(box), heading);
         const forwards = settings_ui.boxedList(&.{});
-        settings_ui.placeholder(forwards, "No forwards", 16);
         c.gtk_box_append(@ptrCast(box), forwards);
         const forward_port = c.gtk_button_new_with_label("Forward Port\u{2026}").?;
         c.gtk_widget_set_halign(forward_port, c.GTK_ALIGN_END);
@@ -148,6 +146,7 @@ pub const Page = struct {
         if (print == self.print and self.rows.items.len == list.len) return;
         self.print = print;
         self.clear();
+        c.gtk_widget_set_visible(self.list, @intFromBool(list.len > 0));
         for (list, 0..) |r, i| self.append(r, i) catch return;
     }
 
@@ -159,6 +158,7 @@ pub const Page = struct {
         self.fwd_print = print;
         c.gtk_list_box_remove_all(@ptrCast(self.forwards));
         self.targets.clearRetainingCapacity();
+        c.gtk_widget_set_visible(self.forwards, @intFromBool(list.len > 0));
         for (list) |fw| self.appendForward(a, fw) catch return;
     }
 

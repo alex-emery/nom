@@ -67,6 +67,10 @@ pub fn monotonicNs() u64 {
     return clockNs(std.posix.CLOCK.MONOTONIC);
 }
 
+pub fn bootNs() u64 {
+    return clockNs(std.posix.CLOCK.BOOTTIME);
+}
+
 pub fn cpuNs() u64 {
     return clockNs(std.posix.CLOCK.PROCESS_CPUTIME_ID);
 }

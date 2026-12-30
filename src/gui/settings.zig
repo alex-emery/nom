@@ -130,14 +130,6 @@ pub fn showCheck(problem: *c.GtkWidget, said: []const u8, save: *c.GtkWidget, re
     c.gtk_widget_set_sensitive(save, @intFromBool(ready));
 }
 
-pub fn placeholder(list: *c.GtkWidget, text: [*:0]const u8, margin: c_int) void {
-    const none = c.gtk_label_new(text).?;
-    c.gtk_widget_add_css_class(none, "dim-label");
-    c.gtk_widget_set_margin_top(none, margin);
-    c.gtk_widget_set_margin_bottom(none, margin);
-    c.gtk_list_box_set_placeholder(@ptrCast(list), none);
-}
-
 pub fn section(title: ?[*:0]const u8, note: ?[*:0]const u8, lists: []const *c.GtkWidget) *c.GtkWidget {
     const box = c.gtk_box_new(c.GTK_ORIENTATION_VERTICAL, 6).?;
     if (title) |words| {
@@ -231,6 +223,7 @@ pub const Settings = struct {
             .folder_lookup = c.g_cancellable_new().?,
         };
         c.gtk_window_set_title(@ptrCast(window), "Settings");
+        c.gtk_widget_add_css_class(window, "nom-settings");
         c.gtk_window_set_default_size(@ptrCast(window), 860, 640);
         c.gtk_window_set_transient_for(@ptrCast(window), @ptrCast(win.window));
         c.gtk_window_set_destroy_with_parent(@ptrCast(window), 1);
@@ -510,6 +503,7 @@ pub const Settings = struct {
             .text, .color => {
                 const w = c.adw_entry_row_new().?;
                 titled(w, row);
+                showValueAtEnd(w, z(row.title));
                 c.adw_entry_row_set_show_apply_button(@ptrCast(w), 1);
                 c.gtk_widget_set_tooltip_text(w, z(row.subtitle));
                 g.connect(w, "apply", &B.applied, self);
@@ -598,6 +592,19 @@ pub const Settings = struct {
             if (c.g_type_check_instance_is_a(@ptrCast(w), c.adw_action_row_get_type()) != 0) c.adw_action_row_set_subtitle(@ptrCast(w), z(row.subtitle));
             if (c.g_type_check_instance_is_a(@ptrCast(w), c.adw_expander_row_get_type()) != 0) c.adw_expander_row_set_subtitle(@ptrCast(w), z(row.subtitle));
         }
+    }
+
+    /// An entry row hides its value under a title that turns small. Here the
+    /// title stays in front, and the row's own empty title says Default.
+    fn showValueAtEnd(w: *c.GtkWidget, title: [*:0]const u8) void {
+        c.adw_entry_row_add_prefix(@ptrCast(w), c.gtk_label_new(title));
+        const kind = c.adw_entry_row_get_type();
+        const empty = c.gtk_widget_get_template_child(w, kind, "empty_title");
+        c.gtk_label_set_label(@ptrCast(@alignCast(empty)), "Default");
+        c.gtk_widget_set_halign(@ptrCast(@alignCast(empty)), c.GTK_ALIGN_END);
+        c.gtk_widget_set_visible(@ptrCast(@alignCast(c.gtk_widget_get_template_child(w, kind, "title"))), 0);
+        c.gtk_editable_set_alignment(@ptrCast(w), 1);
+        c.gtk_accessible_update_property(@ptrCast(@alignCast(c.gtk_widget_get_template_child(w, kind, "text"))), c.GTK_ACCESSIBLE_PROPERTY_LABEL, title, @as(c_int, -1));
     }
 
     fn openOnTicked(_: *c.GtkWidget, data: ?*anyopaque) callconv(.c) void {
