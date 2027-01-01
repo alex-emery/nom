@@ -51,7 +51,8 @@ pub fn encodeDefaults(a: std.mem.Allocator, overrides: []const Layer) ![]u8 {
     try json.write(layer_name);
     try json.objectField("bindings");
     try json.beginArray();
-    for (actions.table) |spec| for (spec.chords) |chord| {
+    for (actions.table) |spec| for (0..spec.chords.len) |n| {
+        const chord = spec.chords[spec.chords.len - 1 - n];
         try json.beginObject();
         try json.objectField("keys");
         try json.write(&[_][]const u8{chord});
@@ -541,10 +542,7 @@ test "every default chord parses; no two share a press but Close and Close Pane,
             try testing.expect(pair or !key.same(other.keys[0]));
         }
     }
-    // With no pane, Ctrl+Shift+W is Close.
     try testing.expectEqualStrings("client.close", km.first(.{ .ctrl = true, .shift = true, .name = "w" }, .{}).?.action);
-    // Go to Tab is Alt+1 to 9, nom's Linux reading, not Rex.app's
-    // cmd+1 to 9; Ctrl+Shift+4 goes to the program.
     try testing.expectEqual(@as(?u32, 4), km.first(.{ .alt = true, .code = "Digit4", .name = "4" }, fixture.anywhere).?.parsedArgs().index);
     try testing.expectEqualStrings("pane.split.right", km.first(.{ .ctrl = true, .shift = true, .name = "d" }, fixture.anywhere).?.action);
     const Reads = struct { p: Press, want: ?[]const u8 };
@@ -561,6 +559,17 @@ test "every default chord parses; no two share a press but Close and Close Pane,
         .{ .p = .{ .ctrl = true, .shift = true, .alt = true, .name = "down" }, .want = "pane.move.down" },
         .{ .p = .{ .ctrl = true, .shift = true, .name = "enter" }, .want = "pane.split.auto" },
         .{ .p = .{ .ctrl = true, .shift = true, .alt = true, .name = "enter" }, .want = "pane.zoom" },
+        .{ .p = .{ .alt = true, .name = "h" }, .want = "pane.focus.left" },
+        .{ .p = .{ .alt = true, .name = "l" }, .want = "pane.focus.right" },
+        .{ .p = .{ .alt = true, .name = "k" }, .want = "pane.focus.up" },
+        .{ .p = .{ .alt = true, .name = "j" }, .want = "pane.focus.down" },
+        .{ .p = .{ .alt = true, .shift = true, .name = "h" }, .want = "pane.move.left" },
+        .{ .p = .{ .alt = true, .shift = true, .name = "l" }, .want = "pane.move.right" },
+        .{ .p = .{ .alt = true, .shift = true, .name = "k" }, .want = "pane.move.up" },
+        .{ .p = .{ .alt = true, .shift = true, .name = "j" }, .want = "pane.move.down" },
+        .{ .p = .{ .alt = true, .name = "enter" }, .want = "pane.split.auto" },
+        .{ .p = .{ .alt = true, .name = "z" }, .want = "pane.zoom" },
+        .{ .p = .{ .alt = true, .name = "b" }, .want = null },
         .{ .p = .{ .ctrl = true, .shift = true, .name = "y" }, .want = "client.quick_look" },
         .{ .p = .{ .ctrl = true, .alt = true, .name = "enter" }, .want = "pane.float" },
         .{ .p = .{ .name = "F11" }, .want = "client.window.fullscreen.toggle" },
@@ -576,7 +585,6 @@ test "every default chord parses; no two share a press but Close and Close Pane,
         try testing.expectEqualDeep(row.want, got);
     }
     try testing.expectEqualStrings("client.sidebar.toggle", km.first(.{ .ctrl = true, .shift = true, .name = "/" }, .{}).?.action);
-    // Ctrl+Shift+Alt+G steps the open find bar's matches back, else opens Go to Directory.
     const g_key: Press = .{ .ctrl = true, .shift = true, .alt = true, .name = "g" };
     try testing.expectEqualStrings("pane.go_to_directory", km.first(g_key, fixture.anywhere).?.action);
     var finding = fixture.anywhere;
@@ -588,8 +596,8 @@ test "the first available binding runs: an init.lua ctrl+g runs; client.key.forw
     const encoded = try encodeDefaults(testing.allocator, &.{});
     defer testing.allocator.free(encoded);
     try testing.expect(std.mem.indexOf(u8, encoded, "{\"keys\":[\"alt+[Digit2]\"],\"action\":\"client.tab.goto\",\"args\":{\"index\":2}}") != null);
+    try testing.expect(std.mem.indexOf(u8, encoded, "\"ctrl+alt+left\"").? < std.mem.indexOf(u8, encoded, "\"alt+h\"").?);
     try testing.expect(std.mem.indexOf(u8, encoded, "\"name\":\"nom-defaults\"") != null);
-    // Recorded shortcuts go above everything else as one layer; with none recorded the request has no overrides.
     try testing.expect(std.mem.indexOf(u8, encoded, "overrides") == null);
     const recorded: Layer = .{
         .name = "shortcuts",

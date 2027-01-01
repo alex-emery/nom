@@ -97,7 +97,6 @@ fn declare(json: *std.json.Stringify, spec: actions.Spec, args: union(enum) { no
         .key => try json.write(.{ .key = .{ .type = "string" } }),
         .mode => try json.write(.{ .name = .{ .type = "string" }, .once = .{ .type = "boolean" } }),
         .select => try json.write(.{ .session_id = .{ .type = "string" }, .window_id = .{ .type = "string" } }),
-        // An amount is a percentage of the split; 5 by default.
         .appearance => try json.write(.{ .mode = .{ .type = "string", .@"enum" = &appearance_modes } }),
         // A saved host's name or identifier; without it the person picks.
         .host => try json.write(.{ .host = .{ .type = "string" } }),
@@ -390,11 +389,11 @@ pub fn ticked(buf: []u8, n: usize) []const u8 {
     return std.fmt.bufPrint(buf, "{d} selected", .{n}) catch "";
 }
 
-pub const Room = struct { shown: bool = true, typing: bool = false, prompted: bool = false, boxed: bool = false };
+pub const Room = struct { shown: bool = true, prompted: bool = false, boxed: bool = false };
 
 pub fn turnedAway(room: Room, revision: u32) ?[2][]const u8 {
     if (!room.shown) return .{ "not_supported", "nom doesn't show this block" };
-    const why = if (room.typing) "the person may still be typing" else if (room.prompted) "another prompt is showing" else if (room.boxed) "the person has a box open" else return null;
+    const why = if (room.prompted) "another prompt is showing" else if (room.boxed) "the person has a box open" else return null;
     return .{ if (revision >= control.conflict_since) "conflict" else "not_supported", why };
 }
 
@@ -553,7 +552,6 @@ test "a pick prompt parses items given as strings or objects, with their icons, 
     for ([_]Turned{
         .{ .room = .{}, .code = null },
         .{ .room = .{ .shown = false, .boxed = true }, .code = "not_supported" },
-        .{ .room = .{ .typing = true }, .code = "conflict" },
         .{ .room = .{ .prompted = true, .boxed = true }, .code = "conflict" },
         .{ .room = .{ .boxed = true }, .code = "conflict" },
         .{ .room = .{ .boxed = true }, .revision = 64, .code = "not_supported" },

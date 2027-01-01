@@ -17,7 +17,6 @@ pub const Build = struct {
 /// One host's server.version answer as rex wrote it, empty until it comes.
 pub const Version = struct { label: []const u8, answer: []const u8 };
 
-/// The version report: nom, then each host's running server.
 pub fn version(w: *std.Io.Writer, a: std.mem.Allocator, b: Build, hosts: []const Version) !void {
     try w.print("nom {s} (linux)\n", .{b.nom});
     for (hosts) |h| {
@@ -32,8 +31,6 @@ pub fn version(w: *std.Io.Writer, a: std.mem.Allocator, b: Build, hosts: []const
     }
 }
 
-/// The debug report: the version report, the toolkit, the window's frames, each
-/// host's link and each pane's verdict, from one snapshot.
 pub fn debug(w: *std.Io.Writer, a: std.mem.Allocator, b: Build, hosts: []const Version, snap: *const diagnostics.Snapshot, performance: []const health.Row) !void {
     try version(w, a, b, hosts);
     if (b.installed) |text| try w.print("rex on PATH: {s}\n", .{text});

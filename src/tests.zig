@@ -53,6 +53,7 @@ test {
     _ = @import("desk/shine.zig");
     _ = @import("desk/links.zig");
     _ = @import("desk/transfers.zig");
+    _ = @import("desk/uploads.zig");
     _ = @import("desk/drops.zig");
     _ = @import("term/links.zig");
     _ = @import("rex/clipboard_query.zig");

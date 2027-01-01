@@ -18,6 +18,7 @@ pub const Anchor = struct {
     /// row's end sits, as Rex.app's question points at the row's x.
     trail: bool = false,
     from_start: bool = false,
+    gap: c_int = 0,
 
     /// Puts a menu's top left corner at the press that opened it.
     pub fn pressed(press: *c.GtkGestureClick, x: f64, y: f64) Anchor {
@@ -54,7 +55,7 @@ pub const Confirm = struct {
 pub const Flat = struct {
     label: [:0]const u8,
     ctx: *anyopaque,
-    handler: *const fn (*c.GtkButton, ?*anyopaque) callconv(.c) void,
+    handler: *const fn (*anyopaque, ?*anyopaque) callconv(.c) void,
 };
 
 /// A popover menu of flat buttons, each closing the popover before its
@@ -139,7 +140,7 @@ pub const Popovers = struct {
             var name: [16]u8 = undefined;
             item.* = .{ .popovers = self, .index = i, .action = c.g_simple_action_new((std.fmt.bufPrintSentinel(&name, "item-{d}", .{i}, 0) catch unreachable).ptr, null).?, .check = c.g_simple_action_new_stateful((std.fmt.bufPrintSentinel(&name, "check-{d}", .{i}, 0) catch unreachable).ptr, null, c.g_variant_new_boolean(0)).? };
             for ([_]*c.GSimpleAction{ item.action, item.check }) |action| {
-                g.connect(action, "activate", &itemPicked, item);
+                g.connect(action, "activate", g.bind3(Item, itemPicked), item);
                 c.g_action_map_add_action(@ptrCast(self.group), @ptrCast(action));
             }
         }
@@ -305,8 +306,7 @@ pub const Popovers = struct {
         return buf[0..n :0];
     }
 
-    fn itemPicked(_: *c.GSimpleAction, _: ?*c.GVariant, data: ?*anyopaque) callconv(.c) void {
-        const item: *Item = @ptrCast(@alignCast(data));
+    fn itemPicked(item: *Item) void {
         const p = item.popovers.picked orelse return;
         p.func(p.ctx, .{ .item = item.index });
     }
@@ -334,9 +334,7 @@ pub const Popovers = struct {
         self.answered = answered;
         const box = c.gtk_box_new(c.GTK_ORIENTATION_VERTICAL, 10).?;
         c.gtk_widget_add_css_class(box, "nom-question");
-        const head = c.gtk_label_new(q.title.ptr).?;
-        c.gtk_widget_add_css_class(head, "nom-question-title");
-        c.gtk_label_set_xalign(@ptrCast(head), 0);
+        const head = g.label(q.title, "nom-question-title", 0);
         c.gtk_box_append(@ptrCast(box), head);
         const why = c.gtk_box_new(c.GTK_ORIENTATION_HORIZONTAL, 6).?;
         c.gtk_widget_add_css_class(why, "nom-question-line");
@@ -398,7 +396,7 @@ pub const Popovers = struct {
         else if (at.trail)
             .{ .x = @intFromFloat(o.x + s.width - s.height), .y = @intFromFloat(o.y), .width = @intFromFloat(s.height), .height = @intFromFloat(s.height) }
         else
-            .{ .x = @intFromFloat(o.x), .y = @intFromFloat(o.y), .width = @intFromFloat(s.width), .height = @intFromFloat(s.height) };
+            .{ .x = @intFromFloat(o.x), .y = @as(c_int, @intFromFloat(o.y)) - at.gap, .width = @intFromFloat(s.width), .height = @as(c_int, @intFromFloat(s.height)) + 2 * at.gap };
         c.gtk_popover_set_pointing_to(@ptrCast(popover), &rect);
         c.gtk_popover_set_position(@ptrCast(popover), at.side);
         c.gtk_popover_set_has_arrow(@ptrCast(popover), @intFromBool(at.arrow));

@@ -33,7 +33,8 @@ the next.
   nom-gui carries Symbols Nerd Font, Noto Color Emoji and Noto Emoji
   ([src/gui/fonts](src/gui/fonts/README.md)), and a fallback font you choose
   comes before them.
-- `rex` on your PATH, for Forward Port….
+- `rex` on your PATH, for `ssh://` hosts, Forward Port…, localhost and sign-in
+  links from another host, Start Rex Server and Settings › Integrations.
 
 ## Install
 
@@ -109,9 +110,9 @@ that app's fullscreen.
 You need:
 
 - [mise](https://mise.jdx.dev), which installs Zig 0.17.0 (`mise.toml`).
-- GTK 4.14 or later, libadwaita 1.5 or later, epoxy 1.5.8 or later, GStreamer,
-  fontconfig, FreeType, HarfBuzz and Pango, with their development files, found
-  through pkg-config.
+- GTK 4.14 or later, libadwaita 1.6 or later, GLib 2.86 or later, GStreamer 1.28
+  or later, epoxy 1.5.8 or later, fontconfig, FreeType, HarfBuzz and Pango, with
+  their development files, found through pkg-config.
 - Python 3, which the build runs to generate the C bindings.
 
 ```sh

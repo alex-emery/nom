@@ -1,7 +1,10 @@
-//! When the hover card shows: a delay after the pointer rests on a row, and none while it moves between rows; when the sidebar's title row or the tab bar shows under Toolbar Behavior, and where Toggle Sidebar sits.
+//! When the hover card shows: a delay after the pointer rests on a row or a pane's title, and none while it moves between them; when the sidebar's title row or the tab bar shows under Toolbar Behavior, and where Toggle Sidebar sits.
 const std = @import("std");
 const rows = @import("rows.zig");
 const config = @import("config.zig");
+const api = @import("../rex/api.zig");
+
+pub const Key = union(enum) { row: rows.Key, pane: api.BlockId };
 
 /// The rows with a card: a tab, in the tabs list or in Activity. Host,
 /// session, group, note, detached and forward rows have none.
@@ -9,10 +12,6 @@ pub fn carded(kind: rows.Kind) bool {
     return kind == .tab or kind == .item;
 }
 
-/// The card's timing, on the injected monotonic clock in ms. The pointer
-/// resting on a row shows its card after `delay_ms`; leaving the row hides
-/// it, and entering another row within `warm_ms` shows that row's card at
-/// once, as GTK's tooltips do.
 pub const Hover = struct {
     delay_ms: u32 = 500,
     warm_ms: u32 = 300,
@@ -21,15 +20,13 @@ pub const Hover = struct {
 
     pub const State = union(enum) {
         idle,
-        waiting: struct { key: rows.Key, since: u64 },
-        shown: rows.Key,
-        /// A card closed by the pointer leaving its row: the next row's
-        /// card shows at once until `until`.
+        waiting: struct { key: Key, since: u64 },
+        shown: Key,
         warm: struct { until: u64 },
     };
 
-    pub fn enter(self: *Hover, key: rows.Key, now: u64) void {
-        if (!carded(key.kind)) return;
+    pub fn enter(self: *Hover, key: Key, now: u64) void {
+        if (key == .row and !carded(key.row.kind)) return;
         const warm = switch (self.state) {
             .warm => |w| now < w.until,
             else => false,
@@ -43,13 +40,11 @@ pub const Hover = struct {
         self.state = if (self.shown(now) != null) .{ .warm = .{ .until = now + self.warm_ms } } else .idle;
     }
 
-    /// A press, a key, a scroll, or a menu or question opening: no card
-    /// until the pointer enters a row again.
     pub fn dismiss(self: *Hover) void {
         self.state = .idle;
     }
 
-    pub fn shown(self: *const Hover, now: u64) ?rows.Key {
+    pub fn shown(self: *const Hover, now: u64) ?Key {
         return switch (self.state) {
             .shown => |key| key,
             .waiting => |w| if (now >= w.since + self.delay_ms) w.key else null,
@@ -61,8 +56,7 @@ pub const Hover = struct {
         if (self.shown(now)) |key| self.state = .{ .shown = key };
     }
 
-    /// The row the pointer rests on, its card shown or not yet.
-    pub fn on(self: *const Hover) ?rows.Key {
+    pub fn on(self: *const Hover) ?Key {
         return switch (self.state) {
             .waiting => |w| w.key,
             .shown => |key| key,
@@ -171,53 +165,57 @@ pub fn toggleSeat(layout: config.ToolbarLayout, sidebar: bool, row: bool, carrie
 const testing = std.testing;
 const fixture = @import("fixture.zig");
 
+fn onRow(kind: rows.Kind, n: u8) Key {
+    return .{ .row = fixture.rowKey(kind, n) };
+}
+
 test "the card shows 500 ms after the pointer rests on a tab or Activity row, and never for a leave before then" {
-    const tab = fixture.rowKey(.tab, 1);
+    const tab = onRow(.tab, 1);
     var h: Hover = .{};
     h.enter(tab, 1000);
     try testing.expect(h.fades);
     try testing.expectEqual(@as(?u64, 1500), h.next());
-    try testing.expectEqual(@as(?rows.Key, null), h.shown(1499));
-    try testing.expectEqual(@as(?rows.Key, tab), h.shown(1500));
-    try testing.expectEqual(@as(?rows.Key, tab), h.on());
+    try testing.expectEqual(@as(?Key, null), h.shown(1499));
+    try testing.expectEqual(@as(?Key, tab), h.shown(1500));
+    try testing.expectEqual(@as(?Key, tab), h.on());
     h.settle(1499);
     try testing.expectEqual(@as(?u64, 1500), h.next());
     h.settle(1500);
-    try testing.expectEqual(@as(?rows.Key, tab), h.shown(1500));
+    try testing.expectEqual(@as(?Key, tab), h.shown(1500));
     try testing.expectEqual(@as(?u64, null), h.next());
 
-    const item = fixture.rowKey(.item, 2);
+    const item = onRow(.item, 2);
     // A leave before the delay shows nothing, at the delay or after, and
     // the next row waits its own delay: nothing was shown to warm it.
     h = .{};
     h.enter(tab, 1000);
     h.leave(1200);
-    try testing.expectEqual(@as(?rows.Key, null), h.shown(1500));
+    try testing.expectEqual(@as(?Key, null), h.shown(1500));
     try testing.expectEqual(@as(?u64, null), h.next());
     h.enter(item, 1250);
-    try testing.expectEqual(@as(?rows.Key, null), h.shown(1250));
-    try testing.expectEqual(@as(?rows.Key, item), h.shown(1750));
+    try testing.expectEqual(@as(?Key, null), h.shown(1250));
+    try testing.expectEqual(@as(?Key, item), h.shown(1750));
 
     // Host, session, group, note, detached and forward rows have no card,
     // past the delay too.
     for ([_]rows.Kind{ .host, .session, .group, .note, .detached, .forward }) |kind| {
         h = .{};
-        h.enter(fixture.rowKey(kind, 3), 0);
-        try testing.expectEqual(@as(?rows.Key, null), h.shown(10_000));
+        h.enter(onRow(kind, 3), 0);
+        try testing.expectEqual(@as(?Key, null), h.shown(10_000));
         try testing.expectEqual(@as(?u64, null), h.next());
     }
 }
 
-test "moving to another tab row within 300 ms of leaving a shown card shows its card at once, and later waits the delay" {
-    const one = fixture.rowKey(.tab, 1);
-    const two = fixture.rowKey(.tab, 2);
+test "moving to another tab row or pane title within 300 ms of leaving a shown card shows its card at once, and later waits the delay" {
+    const one = onRow(.tab, 1);
+    const two = onRow(.tab, 2);
     var h: Hover = .{};
     h.enter(one, 0);
     h.leave(600);
-    try testing.expectEqual(@as(?rows.Key, null), h.shown(600));
+    try testing.expectEqual(@as(?Key, null), h.shown(600));
     h.enter(two, 899);
     try testing.expect(!h.fades);
-    try testing.expectEqual(@as(?rows.Key, two), h.shown(899));
+    try testing.expectEqual(@as(?Key, two), h.shown(899));
     try testing.expectEqual(@as(?u64, null), h.next());
 
     h = .{};
@@ -225,31 +223,40 @@ test "moving to another tab row within 300 ms of leaving a shown card shows its 
     h.leave(600);
     h.enter(two, 900);
     try testing.expect(h.fades);
-    try testing.expectEqual(@as(?rows.Key, null), h.shown(900));
-    try testing.expectEqual(@as(?rows.Key, two), h.shown(1400));
+    try testing.expectEqual(@as(?Key, null), h.shown(900));
+    try testing.expectEqual(@as(?Key, two), h.shown(1400));
 
     h = .{};
     h.enter(one, 0);
     h.leave(600);
-    h.enter(fixture.rowKey(.session, 3), 850);
+    h.enter(onRow(.session, 3), 850);
     h.enter(two, 899);
-    try testing.expectEqual(@as(?rows.Key, two), h.shown(899));
+    try testing.expectEqual(@as(?Key, two), h.shown(899));
+
+    const pane: Key = .{ .pane = api.testId(api.BlockId, 1) };
+    h = .{};
+    h.enter(pane, 0);
+    try testing.expectEqual(@as(?Key, null), h.shown(499));
+    try testing.expectEqual(@as(?Key, pane), h.shown(500));
+    h.leave(600);
+    h.enter(one, 899);
+    try testing.expectEqual(@as(?Key, one), h.shown(899));
 }
 
 test "a dismissed card stays shut until the pointer enters a row again" {
-    const one = fixture.rowKey(.tab, 1);
+    const one = onRow(.tab, 1);
     var h: Hover = .{};
     h.enter(one, 0);
-    try testing.expectEqual(@as(?rows.Key, one), h.shown(500));
+    try testing.expectEqual(@as(?Key, one), h.shown(500));
     h.dismiss();
-    try testing.expectEqual(@as(?rows.Key, null), h.shown(10_000));
+    try testing.expectEqual(@as(?Key, null), h.shown(10_000));
     try testing.expectEqual(@as(?u64, null), h.next());
     h.enter(one, 20_000);
     h.dismiss();
-    try testing.expectEqual(@as(?rows.Key, null), h.shown(20_500));
-    h.enter(fixture.rowKey(.tab, 2), 20_600);
-    try testing.expectEqual(@as(?rows.Key, null), h.shown(20_600));
-    try testing.expectEqual(@as(?rows.Key, fixture.rowKey(.tab, 2)), h.shown(21_100));
+    try testing.expectEqual(@as(?Key, null), h.shown(20_500));
+    h.enter(onRow(.tab, 2), 20_600);
+    try testing.expectEqual(@as(?Key, null), h.shown(20_600));
+    try testing.expectEqual(@as(?Key, onRow(.tab, 2)), h.shown(21_100));
 }
 
 test "the title row: always shows; hover slides in at the window's top and out 500 ms after the pointer leaves it; hidden shows after Reveal Toolbar for 3 s, or until the pointer has been in it and left; held, it stays until 500 ms after it's let go; with the sidebar hidden its toggle rides the top-left pane's header while the row would show, or the corner with no tiled pane, and is nowhere with the toolbar above" {

@@ -7,13 +7,10 @@ pub const Send = union(enum) {
     /// text the method committed meanwhile, as a pending compose match
     /// that the key ends.
     key: []const u8,
-    /// The method took the key and committed text: the key carries that
-    /// text.
     committed: []const u8,
     /// The method took the key into a composition it shows: the key goes
     /// with no text, composing, and rex types nothing.
     composing,
-    /// The method took the key and shows nothing after it.
     nothing,
 };
 
@@ -84,21 +81,16 @@ test "typed text: a key the input method takes goes as one client.key with what 
     const dead: keys.KeyEvent = .{ .key = "quote", .mods = .{ .shift = true }, .unshifted_codepoint = '\'' };
     const escape: keys.KeyEvent = .{ .key = "escape" };
     const enter: keys.KeyEvent = .{ .key = "enter" };
-    // The method leaves the key alone: it goes with its own text.
     try fixture.expectEvents(events(resolve(false, "", false), a), &.{a});
     // A dead key: taken, nothing committed, a preedit shows. The key goes
     // composing, with no text.
     try fixture.expectEvents(events(resolve(true, "", true), dead), &.{.{ .key = "quote", .mods = .{ .shift = true }, .unshifted_codepoint = '\'', .composing = true }});
     // The e after it ends the composition: é goes with the e's key.
     try fixture.expectEvents(events(resolve(true, "\u{e9}", false), e), &.{.{ .key = "key_e", .text = "\u{e9}", .unshifted_codepoint = 'e' }});
-    // Escape cancels it: taken, nothing committed, nothing shows. Nothing
-    // goes.
     try fixture.expectEvents(events(resolve(true, "", false), escape), &.{});
     // A key that matches no compose sequence ends a pending match: the
     // method commits the match and leaves the key, which goes after it.
     try fixture.expectEvents(events(resolve(false, "\u{f6}", false), enter), &.{ .{ .key = keys.unidentified, .text = "\u{f6}" }, enter });
-    // A commit longer than a chunk: the key carries the first, and each
-    // further chunk goes unidentified, in order.
     const long: [keys.max_input_bytes + 904]u8 = @splat('x');
     try fixture.expectEvents(events(resolve(true, &long, false), a), &.{
         .{ .key = "key_a", .text = long[0..keys.max_input_bytes], .unshifted_codepoint = 'a' },

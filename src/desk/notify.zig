@@ -12,10 +12,6 @@ pub const Buf = [1024]u8;
 
 pub const From = union(enum) { rise: store.Facts.State, program };
 
-/// Whether a notification posts: only while nom is in the background, never
-/// for a muted tab, and for a rise only with system notifications on and
-/// "notifications" in its state's switches; a program's own only with
-/// Terminal Notifications on.
 pub fn posts(n: *const config.NotificationOptions, from: From, active: bool, muted: bool) bool {
     if (active or muted) return false;
     return switch (from) {
@@ -37,15 +33,11 @@ pub fn sound(n: *const config.NotificationOptions, summary: store.Facts.State, m
     };
 }
 
-/// The program's name for a record: its effective_app, else the process
-/// that reported it; empty when rex knows neither.
 pub fn name(r: ?*const store.Facts.Status) []const u8 {
     const held = r orelse return "";
     return if (held.effective_app.len > 0) held.effective_app else held.owner;
 }
 
-/// A rise: the program's name, else the tab's title; its message, else the
-/// state's word; then which terminal it came from.
 pub fn rise(buf: *Buf, summary: store.Facts.State, r: ?*const store.Facts.Status, session: []const u8, tab: []const u8) Text {
     const word = if (summary == .working or summary == .idle) "" else status.label(summary);
     return compose(buf, name(r), if (r) |held| held.msg else "", word, session, tab);
@@ -90,7 +82,6 @@ pub const Throttle = struct {
         self.last.deinit(a);
     }
 
-    /// True when the block posted nothing in the last gap_ms; then records now.
     pub fn allow(self: *Throttle, a: std.mem.Allocator, key: status.Key, now_ms: u64, gap_ms: u32) !bool {
         const gop = try self.last.getOrPut(a, key);
         if (gop.found_existing and now_ms -| gop.value_ptr.* < gap_ms) return false;
@@ -99,11 +90,7 @@ pub const Throttle = struct {
     }
 
     pub fn forget(self: *Throttle, host: store.HostKey) void {
-        var it = self.last.keyIterator();
-        while (it.next()) |k| if (k.host == host) {
-            self.last.removeByPtr(k);
-            it = self.last.keyIterator();
-        };
+        _ = status.dropFrom(&self.last, host);
     }
 };
 
@@ -111,7 +98,6 @@ pub fn id(buf: *[64]u8, block: api.BlockId) [:0]const u8 {
     return std.fmt.bufPrintSentinel(buf, "nom-{f}", .{block}, 0) catch unreachable;
 }
 
-/// The block and the host's key: a host whose key isn't known has no target.
 pub fn target(buf: []u8, h: *const store.Host, block: api.BlockId) ?[:0]const u8 {
     const key = h.key orelse return null;
     return std.fmt.bufPrintSentinel(buf, "{f}\n{s}", .{ block, h.store.keyText(key) }, 0) catch null;
@@ -119,8 +105,6 @@ pub fn target(buf: []u8, h: *const store.Host, block: api.BlockId) ?[:0]const u8
 
 pub const Clicked = struct { host: *store.Host, block: api.BlockId };
 
-/// The host and block a notification's click target names, while the host
-/// is in the store.
 pub fn clicked(s: *const store.Store, text: []const u8) ?Clicked {
     const nl = std.mem.indexOfScalar(u8, text, '\n') orelse return null;
     const block = api.BlockId.parse(text[0..nl]) catch return null;
@@ -153,9 +137,6 @@ test "a notification posts only in the background, as its switches allow; a rise
     try t.expect(!posts(&n, .{ .rise = .done }, false, false) and posts(&n, .{ .rise = .@"error" }, false, false));
 
     n = .{};
-    // Sounds: blocked, error and done play their theme's sound, in front or
-    // not; working and idle none; mute, Play sounds, the volume and the
-    // state's list each silence it.
     try t.expectEqualStrings("dialog-warning", sound(&n, .blocked, false).?);
     try t.expectEqualStrings("dialog-error", sound(&n, .@"error", false).?);
     try t.expectEqualStrings("complete", sound(&n, .done, false).?);

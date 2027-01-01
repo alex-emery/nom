@@ -75,18 +75,14 @@ pub const Page = struct {
         c.gtk_search_entry_set_placeholder_text(@ptrCast(filter), "Filter Shortcuts\u{2026}");
         c.gtk_widget_set_hexpand(filter, 1);
         const menu = popover.flatMenuButton("view-more-symbolic", &.{
-            .{ .label = "Copy Config File Path", .ctx = self, .handler = &copyPath },
-            .{ .label = "Copy Shortcuts as Lua", .ctx = self, .handler = &copyLua },
-            .{ .label = "Reset All Shortcuts\u{2026}", .ctx = self, .handler = &reset },
+            .{ .label = "Copy Config File Path", .ctx = self, .handler = g.bind(Page, Page.copyPath) },
+            .{ .label = "Copy Shortcuts as Lua", .ctx = self, .handler = g.bind(Page, Page.copyLua) },
+            .{ .label = "Reset All Shortcuts\u{2026}", .ctx = self, .handler = g.bind(Page, Page.reset) },
         });
         c.gtk_widget_set_tooltip_text(menu, "Copy the configuration file's path, copy the shortcuts recorded here as Lua, or reset them all.");
         c.gtk_box_append(@ptrCast(top), filter);
         c.gtk_box_append(@ptrCast(top), menu);
-        const note = c.gtk_label_new("A shortcut recorded here takes priority over file-based configuration. Search for a key, such as Ctrl+K, to see everything bound to it. The first result is the one the key performs.").?;
-        c.gtk_label_set_wrap(@ptrCast(note), 1);
-        c.gtk_label_set_xalign(@ptrCast(note), 0);
-        c.gtk_widget_add_css_class(note, "dim-label");
-        c.gtk_widget_add_css_class(note, "caption");
+        const note = settings_ui.caption("A shortcut recorded here takes priority over file-based configuration. Search for a key, such as Ctrl+K, to see everything bound to it. The first result is the one the key performs.");
         const list = c.gtk_box_new(c.GTK_ORIENTATION_VERTICAL, 12).?;
         const empty = c.gtk_label_new("No Results").?;
         c.gtk_widget_add_css_class(empty, "dim-label");
@@ -97,12 +93,11 @@ pub const Page = struct {
         self.* = .{ .win = win, .box = box, .filter = filter, .list = list, .empty = empty };
         g.connect(filter, "search-changed", g.bind(Page, Page.follow), self);
         g.connect(filter, "stop-search", &settings_ui.stopSearch, null);
-        g.connect(box, "destroy", &destroyed, self);
+        g.connect(box, "destroy", g.bind(Page, Page.destroyed), self);
         return self;
     }
 
-    fn destroyed(_: *c.GtkWidget, data: ?*anyopaque) callconv(.c) void {
-        const self: *Page = @ptrCast(@alignCast(data));
+    fn destroyed(self: *Page) void {
         var it = self.sections.valueIterator();
         while (it.next()) |s| self.free(s.*);
         self.sections.deinit(self.win.alloc);
@@ -224,7 +219,7 @@ pub const Page = struct {
         c.adw_action_row_add_suffix(@ptrCast(row), button);
         w.* = .{ .win = self.win, .arena = arena, .target = key, .index = index, .row = row, .button = button };
         c.g_object_set_data_full(@ptrCast(row), cell_data, w, &freeCell);
-        g.connect(button, "clicked", &recordPressed, w);
+        g.connect(button, "clicked", g.bind(Cell, recordPressed), w);
         c.gtk_list_box_append(@ptrCast(s.group), row);
         return w;
     }
@@ -243,23 +238,19 @@ pub const Page = struct {
     }
 
     /// The recorder is the palette's, in the main window, for the row's target.
-    fn recordPressed(_: *c.GtkButton, data: ?*anyopaque) callconv(.c) void {
-        const w: *Cell = @ptrCast(@alignCast(data));
+    fn recordPressed(w: *Cell) void {
         w.win.recordShortcut(w.target);
     }
 
-    fn copyPath(_: *c.GtkButton, data: ?*anyopaque) callconv(.c) void {
-        const self: *Page = @ptrCast(@alignCast(data));
+    fn copyPath(self: *Page) void {
         self.win.run(.{ .action = .config_copy_path });
     }
 
-    fn copyLua(_: *c.GtkButton, data: ?*anyopaque) callconv(.c) void {
-        const self: *Page = @ptrCast(@alignCast(data));
+    fn copyLua(self: *Page) void {
         self.win.copyShortcutsLua();
     }
 
-    fn reset(_: *c.GtkButton, data: ?*anyopaque) callconv(.c) void {
-        const self: *Page = @ptrCast(@alignCast(data));
+    fn reset(self: *Page) void {
         self.win.askResetShortcuts(self.box);
     }
 };

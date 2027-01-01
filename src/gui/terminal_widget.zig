@@ -13,12 +13,11 @@ const font = @import("font.zig");
 const gl = @import("render/gl.zig");
 const render = @import("render/terminal.zig");
 const cells_mod = @import("render/cells.zig");
-const theme_mod = @import("../desk/theme.zig");
 const Sent = @import("../desk/sent.zig").Sent;
 const claim = @import("../desk/claim.zig");
 const Owner = @import("../desk/store.zig").Owner;
 const Lift = @import("lift.zig").Lift;
-const Theme = theme_mod.Theme;
+const Theme = @import("../desk/theme.zig").Theme;
 const config = @import("../desk/config.zig");
 const cursor_look = @import("cursor_look.zig");
 const CursorTrail = @import("cursor_trail.zig").CursorTrail;
@@ -193,8 +192,7 @@ pub const TerminalWidget = struct {
     pub fn create(a: std.mem.Allocator, pane: *Pane, calls: Calls, theme: *const Theme, cfg: *const config.Config, sets: *font.Cache, px: u16, scale: u32) !*TerminalWidget {
         const self = try a.create(TerminalWidget);
         errdefer a.destroy(self);
-        var fonts = try sets.acquirePane(cfg.font, px, @floatFromInt(scale));
-        errdefer fonts.release();
+        const fonts = try sets.acquirePane(cfg.font, px, @floatFromInt(scale));
         const area = c.gtk_gl_area_new().?;
         c.gtk_widget_add_css_class(area, "nom-pane-screen");
         _ = g.ref(area);
@@ -206,8 +204,8 @@ pub const TerminalWidget = struct {
         self.* = .{ .alloc = a, .pane = pane, .calls = calls, .fonts = fonts, .theme = theme, .cfg = cfg, .px = px, .area = area, .im = im, .trail = .{ .pane = area } };
         c.gtk_im_context_set_client_widget(im, area);
         g.connect(im, "commit", &onCommit, self);
-        g.connect(im, "preedit-changed", &onPreeditChanged, self);
-        g.connect(area, "realize", &onRealize, self);
+        g.connect(im, "preedit-changed", g.bind(TerminalWidget, onPreeditChanged), self);
+        g.connect(area, "realize", g.bind(TerminalWidget, onRealize), self);
         g.connect(area, "unrealize", &onUnrealize, self);
         g.connect(area, "render", &onRender, self);
         const key = c.gtk_event_controller_key_new().?;
@@ -215,19 +213,19 @@ pub const TerminalWidget = struct {
         g.connect(key, "key-released", &onKeyReleased, self);
         g.connect(key, "modifiers", &onModifiers, self);
         const focus = c.gtk_event_controller_focus_new().?;
-        g.connect(focus, "enter", &onFocusIn, self);
-        g.connect(focus, "leave", &onFocusOut, self);
+        g.connect(focus, "enter", g.bind(TerminalWidget, onFocusIn), self);
+        g.connect(focus, "leave", g.bind(TerminalWidget, onFocusOut), self);
         const click = c.gtk_gesture_click_new().?;
         c.gtk_gesture_single_set_button(@ptrCast(click), 0);
         g.connect(click, "pressed", &onPress, self);
         g.connect(click, "released", &onRelease, self);
-        g.connect(click, "cancel", &onCancel, self);
+        g.connect(click, "cancel", g.bind3(TerminalWidget, onCancel), self);
         const motion = c.gtk_event_controller_motion_new().?;
         g.connect(motion, "motion", &onMotion, self);
-        g.connect(motion, "leave", &onLeave, self);
+        g.connect(motion, "leave", g.bind(TerminalWidget, onLeave), self);
         const scroll = c.gtk_event_controller_scroll_new(c.GTK_EVENT_CONTROLLER_SCROLL_VERTICAL).?;
         g.connect(scroll, "scroll", &onScroll, self);
-        g.connect(scroll, "scroll-end", &onScrollEnd, self);
+        g.connect(scroll, "scroll-end", g.bind(TerminalWidget, onScrollEnd), self);
         const drop = c.gtk_drop_target_new(c.G_TYPE_INVALID, c.GDK_ACTION_COPY).?;
         var taken = [_]c.GType{ c.g_bytes_get_type(), c.gdk_file_list_get_type() };
         c.gtk_drop_target_set_gtypes(drop, &taken, taken.len);
@@ -417,7 +415,6 @@ pub const TerminalWidget = struct {
         const pad: fit.Pad = .{ .x = @as(u32, win.padding_x) * scale, .y = @as(u32, win.padding_y) * scale, .header = self.header, .bottom = win.anchor == .bottom };
         if (self.fb_w > 0 and self.fb_h > 0 and m.cell_w > 0 and m.cell_h > 0) {
             const cells = fit.cellsIn(self.fb_w, self.fb_h, m.cell_w, m.cell_h, pad);
-            // rex is told device pixels, as Ghostty reports them.
             const grid: [4]u16 = .{ cells[0], cells[1], @intCast(m.cell_w), @intCast(m.cell_h) };
             if (!std.mem.eql(u16, &grid, &self.grid)) {
                 self.grid_why = if (self.grid[0] == 0) .new else self.why orelse .allocation;
@@ -820,8 +817,7 @@ fn onLiftBegin(_: *c.GtkDragSource, drag: *c.GdkDrag, data: ?*anyopaque) callcon
     self.endLifting();
 }
 
-fn onRealize(_: *c.GtkGLArea, data: ?*anyopaque) callconv(.c) void {
-    const self = from(data);
+fn onRealize(self: *TerminalWidget) void {
     self.ensurePainter() catch |err| {
         log.line(.{ .pane = self.pane.stats.serial }, "gl-failed", "err={t}", .{err});
         const failure = c.g_error_new_literal(c.g_quark_from_static_string("nom"), 1, @errorName(err));
@@ -865,8 +861,7 @@ fn onCommit(_: *c.GtkIMContext, text: [*:0]const u8, data: ?*anyopaque) callconv
     _ = self.sendKeys(typing.outside(std.mem.span(text)));
 }
 
-fn onPreeditChanged(_: *c.GtkIMContext, data: ?*anyopaque) callconv(.c) void {
-    const self = from(data);
+fn onPreeditChanged(self: *TerminalWidget) void {
     c.gtk_gl_area_queue_render(@ptrCast(self.area));
 }
 
@@ -913,18 +908,15 @@ fn onKeyReleased(controller: *c.GtkEventControllerKey, keyval: c.guint, keycode:
 
 /// The pane takes the keyboard, or its window turns active while it has
 /// it; GTK says so here even in an inactive window.
-fn onFocusIn(_: *c.GtkEventControllerFocus, data: ?*anyopaque) callconv(.c) void {
-    const self = from(data);
+fn onFocusIn(self: *TerminalWidget) void {
     self.focused = true;
     self.trail.crossing.enter(&self.trail);
     self.blinkRestart();
     c.gtk_im_context_focus_in(self.im);
     self.reportFocus(self.windowActive());
-    c.gtk_gl_area_queue_render(@ptrCast(self.area));
 }
 
-fn onFocusOut(_: *c.GtkEventControllerFocus, data: ?*anyopaque) callconv(.c) void {
-    const self = from(data);
+fn onFocusOut(self: *TerminalWidget) void {
     self.focused = false;
     self.pressed = .empty;
     self.blinkEvery(null);
@@ -982,8 +974,7 @@ fn press(self: *TerminalWidget, p: Press, movable: bool) void {
     }
 }
 
-fn onCancel(_: *c.GtkGesture, _: ?*c.GdkEventSequence, data: ?*anyopaque) callconv(.c) void {
-    const self = from(data);
+fn onCancel(self: *TerminalWidget) void {
     if (self.latched == .carry) self.latched = null;
 }
 
@@ -1062,12 +1053,12 @@ fn onModifiers(_: *c.GtkEventControllerKey, state: c.GdkModifierType, data: ?*an
     return 0;
 }
 
-fn onLeave(_: *c.GtkEventControllerMotion, data: ?*anyopaque) callconv(.c) void {
-    from(data).hoverAt(null, .{});
+fn onLeave(self: *TerminalWidget) void {
+    self.hoverAt(null, .{});
 }
 
-fn onScrollEnd(_: *c.GtkEventControllerScroll, data: ?*anyopaque) callconv(.c) void {
-    from(data).finger = .{};
+fn onScrollEnd(self: *TerminalWidget) void {
+    self.finger = .{};
 }
 
 fn onScroll(controller: *c.GtkEventControllerScroll, _: f64, dy: f64, data: ?*anyopaque) callconv(.c) c.gboolean {

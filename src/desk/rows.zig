@@ -1069,13 +1069,7 @@ fn activity(arena: std.mem.Allocator, out: *std.ArrayList(Row), in: Input) !void
             id[0] = @backingInt(it.summary);
             try out.append(arena, .{
                 .key = .{ .kind = .group, .id = id },
-                .title = switch (it.summary) {
-                    .blocked => "Blocked",
-                    .@"error" => "Failed",
-                    .working => "Working",
-                    .done => "Done",
-                    .idle => "Idle",
-                },
+                .title = if (it.summary == .blocked) "Blocked" else status.label(it.summary),
                 .dot = if (it.summary == .blocked) .blocked else .none,
             });
         }
@@ -1582,6 +1576,10 @@ test "rows: each kind and program status fills its slots, in the tabs list and i
     desk.fx.place.host = box.key;
     const terminal = try root(a, desk.fx.input(.tabs, ""), .{ .host_up = true, .focused_creator = "com.superlogical.terminal" }, &served);
     try testing.expectEqualStrings("Pane", (rowNamed(terminal.items, "Clear Terminal") orelse return error.TestNoRow).head);
+    const first_insert = for (terminal.items) |it| {
+        if (std.mem.startsWith(u8, it.title, "Insert ") and !std.mem.eql(u8, it.title, "Insert Path…")) break it.title;
+    } else return error.TestNoRow;
+    try testing.expectEqualStrings("Insert Photo…", first_insert);
     box.creators = @constCast("{\"creators\":[{\"name\":\"com.superlogical.fs\"}]}");
     const untitled = try root(a, desk.fx.input(.tabs, ""), .{ .host_up = true, .focused_creator = "com.superlogical.fs" }, &served);
     try testing.expectEqualStrings("Commands", (rowNamed(untitled.items, "Copy Path") orelse return error.TestNoRow).head);

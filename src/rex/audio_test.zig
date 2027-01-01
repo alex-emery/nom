@@ -58,7 +58,6 @@ test "a stopped stream half-closes with one empty message, then closes 1000" {
     var s = try testStream(.microphone, null);
     defer s.worker.thread.close();
     s.worker.thread.stopping.store(true, .release);
-    s.worker.thread.poke();
     try testing.expectEqual(End.stopped, try audio.stream(&d.client, &s));
     const a = arena_state.allocator();
     const sent = try test_peer.unmaskClientFrames(a, d.writer.written(), 0x2);

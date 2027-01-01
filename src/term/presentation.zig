@@ -3,6 +3,7 @@ const std = @import("std");
 const ghostty = @import("ghostty-vt");
 const model = @import("model.zig");
 const ClientTerminal = @import("terminal.zig").ClientTerminal;
+pub const wrapped_context_cells = 8 * 1024;
 pub fn selectionRange(self: *ClientTerminal) ?model.SelectionRange {
     const screen = self.engine.screens.active;
     var selected = screen.selection orelse return null;
@@ -63,7 +64,7 @@ fn normalize(raw: anytype, style: ghostty.Style, grapheme: []const u21, colors: 
     }, colors.background), .underline_color = colors.color(style.underline_color, .unset), .flags = .{ .bold = flags.bold, .italic = flags.italic, .underline = switch (flags.underline) {
         inline else => |underline| @field(model.Underline, @tagName(underline)),
     }, .inverse = flags.inverse, .faint = flags.faint, .strike = flags.strikethrough, .invisible = flags.invisible } };
-    if (cell.width != 0) {
+    if (cell.width != 0 and raw.wide != .spacer_head) {
         // A Kitty placeholder's image draws there, not its character: a
         // blank, as Ghostty's shaper makes it.
         if (raw.codepoint() == ghostty.kitty.graphics.unicode.placeholder) {
@@ -217,10 +218,44 @@ pub fn frame(self: *ClientTerminal) !model.Viewport {
         const cells = row.slice();
         for (0..v.cols) |x| v.buffer_cells[y * v.cols + x] = cachedCell(cells, x, &self.render_cache.colors);
     }
+    try copyWraps(self, &v);
     v.images = try placements(self);
     return v;
 }
 
+fn copyWraps(self: *ClientTerminal, v: *model.Viewport) !void {
+    const screen = self.engine.screens.active;
+    const top = screen.pages.getTopLeft(.viewport);
+    var bottom = top;
+    for (v.wraps, 0..) |*wraps, y| {
+        bottom = top.down(y) orelse break;
+        wraps.* = bottom.rowAndCell().row.wrap;
+    }
+    const limit = @max(1, wrapped_context_cells / v.cols);
+    var first = top;
+    for (0..limit) |_| {
+        const above = first.up(1) orelse break;
+        if (!above.rowAndCell().row.wrap) break;
+        first = above;
+    }
+    if (!first.eql(top)) {
+        const end = rowEnd(top.up(1).?);
+        const cell = end.rowAndCell().cell;
+        if (cell.hasText() or cell.wide == .spacer_tail) v.wrapped_above = try screen.selectionString(self.allocator, .{ .sel = .init(first, end, false), .trim = false });
+    }
+    var last = bottom;
+    for (0..limit) |_| {
+        if (!last.rowAndCell().row.wrap) break;
+        last = last.down(1) orelse break;
+    }
+    if (!last.eql(bottom)) v.wrapped_below = try screen.selectionString(self.allocator, .{ .sel = .init(bottom.down(1).?, rowEnd(last), false), .trim = false });
+}
+
+fn rowEnd(row: ghostty.Pin) ghostty.Pin {
+    var end = row.right(row.node.cols() - 1);
+    if (end.rowAndCell().cell.wide == .spacer_head) end.x -= 1;
+    return end;
+}
 /// The images to draw, as RenderState placed them, by layer and then z.
 fn placements(self: *ClientTerminal) ![]model.ImagePlacement {
     var list: std.ArrayList(model.ImagePlacement) = .empty;
@@ -263,7 +298,7 @@ pub fn copyInputModes(self: *ClientTerminal, v: *model.Viewport) void {
     v.alt_scroll = self.engine.modes.get(.mouse_alternate_scroll);
 }
 
-test "normalization retains safe whole UTF8 codepoints, the longest emoji whole and a longer one cut between its people, background intent, an underline's style and colour, and hyperlink bounds" {
+test "normalization retains safe whole UTF8 codepoints, the longest emoji whole and a longer one cut between its people, background intent, an underline's style and colour, and hyperlink bounds, and gives no text to the filler before a wrapped wide character" {
     const colors: CellColors = .{ .palette = ghostty.color.default, .mask = .empty, .foreground = .{ .override = null, .default = null }, .background = .{ .override = null, .default = null } };
     var raw: ghostty.Cell = .{ .content_tag = .codepoint_grapheme, .content = .{ .codepoint = .{ .data = 'e' } } };
     const cell = normalize(raw, .{}, &(@as([32]u21, @splat(0x301))), &colors);
@@ -288,6 +323,7 @@ test "normalization retains safe whole UTF8 codepoints, the longest emoji whole 
     const background = normalize(raw, .{}, &.{}, &colors);
     try std.testing.expectEqualStrings(" ", background.text());
     try std.testing.expectEqual(@as(u8, 3), background.bg.palette);
+    try std.testing.expectEqualStrings("", normalize(ghostty.Cell{ .wide = .spacer_head }, .{}, &.{}, &colors).text());
     var links: BorrowedLinks = .{};
     links.append(0, 1, 0, "");
     links.append(0, 1, 0, "bad\x1btarget");

@@ -233,9 +233,7 @@ pub const Connection = struct {
 
     pub fn consumed(self: *Connection, n: usize) void {
         assert(n <= self.outbox.items.len);
-        const items = self.outbox.items;
-        std.mem.copyForwards(u8, items[0 .. items.len - n], items[n..]);
-        self.outbox.items.len -= n;
+        self.outbox.replaceRangeAssumeCapacity(0, n, &.{});
     }
 
     pub fn sendText(self: *Connection, payload: []const u8) SendError!void {
@@ -436,9 +434,7 @@ pub const Connection = struct {
     }
 
     fn consumeInput(self: *Connection, n: usize) void {
-        const items = self.input.items;
-        std.mem.copyForwards(u8, items[0 .. items.len - n], items[n..]);
-        self.input.items.len -= n;
+        self.input.replaceRangeAssumeCapacity(0, n, &.{});
     }
 
     fn appendFrame(self: *Connection, opcode: Opcode, payload: []const u8) Allocator.Error!void {

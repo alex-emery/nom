@@ -155,14 +155,12 @@ pub fn verdict(w: *std.Io.Writer, snap: *const Snapshot, p: *const Pane) !void {
     return w.writeAll("live");
 }
 
-/// The ui line: the window's frames and the main thread's stalls.
 pub fn uiLine(w: *std.Io.Writer, snap: *const Snapshot) !void {
     const win = snap.window;
     try w.print("ui    frames {d:.0}/s, last {f} (gdk {d:.1}, refresh {f}, delay {f})  stalls {d}", .{ win.frames_per_s, optAge(win.last_frame_ns), win.gdk_fps, durOf(win.refresh_ns), durOf(win.delay_ns), snap.app.stalls });
     if (snap.app.stalls > 0) try w.print(", max {f} in {t}, {f} ago", .{ durOf(@as(u64, snap.app.longest_ms) * ms), snap.app.longest_in, ageOf(@as(u64, snap.now_ms -% snap.app.longest_at_ms) * ms) });
 }
 
-/// A host's line: its state and what its link and rex's answers have measured.
 pub fn hostLine(w: *std.Io.Writer, h: *const Host) !void {
     try w.print("host  {s} ", .{h.label});
     switch (h.conn) {
@@ -178,8 +176,6 @@ pub fn hostLine(w: *std.Io.Writer, h: *const Host) !void {
     try w.print("  answer {f} (max {f})  lag {f}  pending {d}", .{ durOf(h.answer_ns), durOf(h.answer_max_ns), durOf(h.lag_ns), h.pending });
 }
 
-/// The stats overlay's text for one pane: the clock and verdict, then the
-/// ui, host, pane, work and draw lines, and a Check Pane reading for 30 s.
 pub fn lines(w: *std.Io.Writer, snap: *const Snapshot, p: *const Pane, check: ?Shown) !void {
     try w.print("{f}  ", .{clockOf(snap.wall_ms, snap.offset_s)});
     try verdict(w, snap, p);
@@ -203,7 +199,6 @@ pub fn lines(w: *std.Io.Writer, snap: *const Snapshot, p: *const Pane, check: ?S
     }
 }
 
-/// A Check Pane reading as the overlay shows it, with its age.
 pub const Shown = struct { reading: Reading, age_ns: u64 };
 
 /// rex's side of Check Pane, as plain values; null where it didn't answer.

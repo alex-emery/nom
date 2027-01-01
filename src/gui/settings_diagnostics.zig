@@ -49,12 +49,11 @@ pub const Page = struct {
         self.* = .{ .win = win, .list = settings_ui.boxedList(&.{}) };
         g.connect(self.list, "map", g.bind(Page, start), self);
         g.connect(self.list, "unmap", g.bind(Page, stop), self);
-        g.connect(self.list, "destroy", &destroyed, self);
+        g.connect(self.list, "destroy", g.bind(Page, destroyed), self);
         return self;
     }
 
-    fn destroyed(_: *c.GtkWidget, data: ?*anyopaque) callconv(.c) void {
-        const self: *Page = @ptrCast(@alignCast(data));
+    fn destroyed(self: *Page) void {
         self.stop();
         self.values.deinit(self.win.alloc);
         self.win.alloc.destroy(self);

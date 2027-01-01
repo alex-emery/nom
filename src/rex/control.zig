@@ -196,7 +196,6 @@ test "a welcome, a response, an error and an event decode" {
     try testing.expectEqualStrings("client:x", w.client_id);
     try testing.expectEqualStrings("t", w.reconnect_token);
     try testing.expect(w.resumed);
-    // rex leaves resumed out for a new client.
     const fresh = (try decode(a, "{\"type\":\"welcome\",\"protocol\":\"rex.control.v1\",\"limits\":{\"max_message_bytes\":65536},\"client\":{\"id\":\"client:y\",\"reconnect_token\":\"u\"}}")).welcome;
     try testing.expect(!fresh.resumed);
     const r = (try decode(a, "{\"type\":\"response\",\"id\":\"3\",\"seq\":2,\"payload\":{\"sessions\":[]}}")).response;
@@ -226,7 +225,6 @@ test "a request, the hello and a close's hold for Undo Close encode as rex reads
     try testing.expect(std.mem.indexOf(u8, again, "\"reconnect_token\":\"tok\"") != null);
     try testing.expect(std.mem.indexOf(u8, again, "\"label\":\"studio\"") != null);
 
-    // Under 512 bytes: a long token cuts the label, at a character's start, never the token.
     const token: [330]u8 = @splat('t');
     var label: [80]u8 = undefined;
     for (0..40) |i| label[2 * i ..][0..2].* = "\xc3\xa9".*;

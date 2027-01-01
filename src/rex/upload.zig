@@ -235,6 +235,7 @@ pub const Batch = struct {
                 while (rest.len > 0) {
                     const n = @min(chunk_bytes, rest.len);
                     try client.sendBinary(rest[0..n]);
+                    self.count(n);
                     rest = rest[n..];
                     if (self.worker.thread.stopped()) return error.Stopped;
                 }
@@ -250,6 +251,7 @@ pub const Batch = struct {
                     sent += n;
                     if (sent > f.size) return error.ChangedWhileUploading;
                     try client.sendBinary(buf[0..n]);
+                    self.count(n);
                     if (self.worker.thread.stopped()) return error.Stopped;
                 }
                 if (sent != f.size) return error.ChangedWhileUploading;
@@ -371,7 +373,7 @@ test "a ref is upload: and a lower-case v4 UUID; a large or odd file is refused"
     try testing.expectError(error.NotAFile, File.fromTree(testing.allocator, "/dev/null"));
 }
 
-test "a drop's stream is the item's tar and an empty message, rex's ping answered while it is sent, done at rex's close 1000 after rex's own empty message, however long rex takes to write the item while it answers nom's pings, unless it answers nothing for 75 s; its other closes say why it failed, one that comes while nom sends ending the sending; cancelled while it sends or waits, or with a file it can't read, nom closes it with 1000; one cancelled as its ticket comes sends nothing" {
+test "a drop's stream is the item's tar and an empty message, rex's ping answered while it is sent, done at rex's close 1000 after rex's own empty message, however long rex takes to write the item while it answers nom's pings, unless it answers nothing for 75 s; its other closes say why it failed, one that comes while nom sends ending the sending; cancelled while it sends or waits, or with a file it can't read, nom closes it with 1000; one cancelled as its ticket comes sends nothing; an upload's file, from memory or disk, is sent as its bytes and counted as they go" {
     const FakeRex = struct {
         driven: *test_peer.Driven,
         reader: *test_peer.ChunkedReader,
@@ -389,6 +391,7 @@ test "a drop's stream is the item's tar and an empty message, rex's ping answere
             takes_after_ms: i64 = 0,
             closes_after_ms: i64 = 0,
             cancel: enum { never, sending, waiting } = .never,
+            raw: enum { no, bytes, path } = .no,
             gone: bool = false,
             finishes: bool = true,
             want: ?anyerror = null,
@@ -445,7 +448,14 @@ test "a drop's stream is the item's tar and an empty message, rex's ping answere
         .{ .code = 4006, .cancel = .sending, .finishes = false, .want = error.WriteFailed },
         .{ .code = 4006, .cancel = .waiting, .want = error.Stopped },
         .{ .code = 4006, .gone = true, .finishes = false, .want = error.Unreadable },
+        .{ .messages = &.{}, .raw = .bytes },
+        .{ .messages = &.{}, .raw = .path },
     };
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "a.txt", .data = "abc" });
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const on_disk = path_buf[0..try tmp.dir.realPathFile(testing.io, "a.txt", &path_buf)];
     for (cases, 0..) |case, i| {
         errdefer std.debug.print("case {d}\n", .{i});
         const upgrade = try test_peer.accept101(arena, key[0..16].*, data.tunnel_subprotocol);
@@ -459,7 +469,7 @@ test "a drop's stream is the item's tar and an empty message, rex's ping answere
         try driven.client.connect(data.data_path, "localhost", data.tunnel_subprotocol);
         var files = [_]File{try File.fromBytes(testing.allocator, "a.txt", try testing.allocator.dupe(u8, "abc"))};
         defer files[0].deinit(testing.allocator);
-        var batch: Batch = .{ .files = &files, .kind = .tar, .id = newRef(""), .worker = .{ .alloc = testing.allocator, .dial = .{ .unix = "" }, .wake = .{ .func = test_data.noWake, .ctx = null }, .thread = try .init() } };
+        var batch: Batch = .{ .files = &files, .kind = if (case.raw == .no) .tar else .raw, .id = newRef(""), .worker = .{ .alloc = testing.allocator, .dial = .{ .unix = "" }, .wake = .{ .func = test_data.noWake, .ctx = null }, .thread = try .init() } };
         defer batch.worker.thread.close();
         var fake: FakeRex = .{ .driven = &driven, .reader = &reader, .batch = &batch, .case = case, .takes_from_ms = driven.clock.mono_ms + case.takes_after_ms };
         driven.client.wait = .init(&fake, FakeRex.ready, FakeRex.writable);
@@ -471,7 +481,11 @@ test "a drop's stream is the item's tar and an empty message, rex's ping answere
         }
         var absent: File = files[0];
         if (case.gone) absent.source = .{ .path = "/nom-no-such-file" };
-        const got = batch.sendTar(&driven.client, &absent);
+        if (case.raw == .path) absent.source = .{ .path = on_disk };
+        const got = switch (batch.kind) {
+            .raw => batch.sendBytes(&driven.client, &absent),
+            .tar => batch.sendTar(&driven.client, &absent),
+        };
         if (case.want) |want| try testing.expectError(want, got) else try got;
         const sent = try test_peer.unmaskClientFrames(arena, driven.writer.written(), 0x2);
         const closes = try test_peer.unmaskClientFrames(arena, driven.writer.written(), 0x8);
@@ -487,15 +501,19 @@ test "a drop's stream is the item's tar and an empty message, rex's ping answere
         const pongs = try test_peer.unmaskClientFrames(arena, driven.writer.written(), 0xA);
         try testing.expectEqualStrings("here", pongs[0]);
         try testing.expectEqualStrings("", sent[sent.len - 1]);
+        var total: u64 = 0;
+        for (sent) |message| total += message.len;
+        try testing.expectEqual(total, batch.progress().sent);
+        if (batch.kind == .raw) {
+            try testing.expectEqualStrings("abc", sent[0]);
+            continue;
+        }
         var tar_reader: std.Io.Reader = .fixed(try std.mem.concat(arena, u8, sent));
         var names: [2][std.fs.max_path_bytes]u8 = undefined;
         var it: std.tar.Iterator = .init(&tar_reader, .{ .file_name_buffer = &names[0], .link_name_buffer = &names[1] });
         const entry = (try it.next()).?;
         try testing.expectEqualStrings("a.txt", entry.name);
         try testing.expectEqual(@as(u64, 3), entry.size);
-        var total: u64 = 0;
-        for (sent) |message| total += message.len;
-        try testing.expectEqual(total, batch.progress().sent);
     }
 }
 

@@ -98,6 +98,10 @@ fn css(a: std.mem.Allocator, look: Style.Look) ![:0]u8 {
         \\  box-shadow: 0 8px 28px alpha(black, 0.30);
         \\}}
         \\window.nom .nom-palette entry {{ background-color: #{[raised]x:0>6}; outline: none; border-radius: 6px; }}
+        \\window.nom .nom-signing-in entry {{ background-color: alpha(#{[raised]x:0>6}, 0.50); }}
+        \\window.nom .nom-signing-in entry text {{ caret-color: transparent; }}
+        \\window.nom .nom-signing-in row:disabled {{ --disabled-opacity: 45%; }}
+        \\window.nom .nom-palette-spinner {{ color: #{[muted]x:0>6}; }}
         \\window.nom .nom-palette entry image,
         \\window.nom .nom-palette entry placeholder {{ color: #{[muted]x:0>6}; opacity: 1; }}
         \\window.nom .nom-palette-chip {{ background-color: alpha(#{[text]x:0>6}, 0.10); border-radius: 6px; padding: 2px 8px; font-weight: bold; }}
@@ -130,10 +134,11 @@ fn css(a: std.mem.Allocator, look: Style.Look) ![:0]u8 {
         \\window.nom .nom-highlight .nom-pane.nom-pane-focused {{ border-color: alpha(#{[highlight]x:0>6}, {[highlight_on]d:.2}); }}
         \\window.nom:backdrop .nom-highlight .nom-pane.nom-pane-focused {{ border-color: alpha(#{[highlight]x:0>6}, {[highlight_off]d:.2}); }}
         \\window.nom .nom-pane-buttons {{ margin-right: 8px; opacity: 0; }}
+        \\window.nom .nom-pane-focused .nom-pane-buttons,
         \\window.nom .nom-pane-titlebar:hover .nom-pane-buttons {{ opacity: 1; }}
-        \\window.nom .nom-pane-handle {{ opacity: 0; color: #{[muted]x:0>6}; }}
-        \\window.nom .nom-pane-titlebar:hover .nom-movable > image {{ opacity: 0; }}
-        \\window.nom .nom-pane-titlebar:hover .nom-pane-handle {{ opacity: 1; }}
+        \\window.nom .nom-pane-handle {{ opacity: 0; }}
+        \\window.nom .nom-pane-title-pill:hover .nom-movable > image:not(.nom-pane-handle) {{ opacity: 0; }}
+        \\window.nom .nom-pane-title-pill:hover .nom-pane-handle {{ opacity: 1; }}
         \\window.nom .nom-drop-zone {{ background-color: alpha(#{[accent]x:0>6}, 0.25); border: 2px solid #{[accent]x:0>6}; border-radius: 6px; }}
         \\window.nom .nom-carry, dnd .nom-carry {{
         \\  padding: 4px 12px 4px 10px;
@@ -146,11 +151,13 @@ fn css(a: std.mem.Allocator, look: Style.Look) ![:0]u8 {
         \\dnd .nom-carry {{ margin: 6px 8px 10px; }}
         \\dnd .nom-bar-carry {{ padding: 0; }}
         \\window.nom .nom-pane-buttons button {{ min-width: 24px; min-height: 24px; padding: 0; color: #{[muted]x:0>6}; background: none; border: none; box-shadow: none; }}
-        \\window.nom .nom-pane-buttons button:hover {{ background-color: alpha(#{[text]x:0>6}, 0.10); color: #{[text]x:0>6}; }}
+        \\window.nom .nom-pane-buttons button:hover,
+        \\window.nom .nom-pane-buttons button.nom-held {{ background-color: alpha(#{[text]x:0>6}, 0.10); color: #{[text]x:0>6}; }}
+        \\window.nom .nom-pane-divider {{ min-width: 1px; min-height: 16px; margin: 0 3px; background-color: alpha(#{[text]x:0>6}, 0.36); }}
         \\window.nom .nom-pane-buttons button.nom-lit {{ background-color: alpha(#{[focus]x:0>6}, 0.25); color: #{[focus]x:0>6}; }}
         \\window.nom .nom-pane-title {{
         \\  min-height: 32px;
-        \\  padding: 0 15px;
+        \\  padding: 0;
         \\  margin: 0;
         \\  border: none;
         \\  border-bottom: none;
@@ -160,6 +167,8 @@ fn css(a: std.mem.Allocator, look: Style.Look) ![:0]u8 {
         \\  color: #{[text]x:0>6};
         \\  box-shadow: none;
         \\}}
+        \\window.nom .nom-pane-title-pill {{ min-height: 24px; margin-left: 6px; padding: 0 8px 0 9px; border-radius: 999px; }}
+        \\window.nom .nom-pane-title-pill:hover {{ background-color: alpha(#{[text]x:0>6}, 0.10); }}
         \\window.nom .nom-pane-titlebar {{
         \\  background-color: #{[window]x:0>6};
         \\}}
@@ -181,7 +190,7 @@ fn css(a: std.mem.Allocator, look: Style.Look) ![:0]u8 {
         \\}}
         \\window.nom .nom-compact .nom-sidebar-header {{ padding: 0 6px 12px; }}
         \\window.nom .nom-pane-toggle {{ margin-left: 6px; min-width: 32px; min-height: 24px; padding: 0; }}
-        \\window.nom .nom-pane-carries .nom-pane-title {{ padding-left: 6px; }}
+        \\window.nom .nom-pane-carries .nom-pane-title-pill {{ margin-left: 0; padding-left: 6px; }}
         \\window.nom .nom-sidebar-footer button {{
         \\  min-width: 24px;
         \\  padding: 4px 2px;
@@ -423,6 +432,17 @@ fn css(a: std.mem.Allocator, look: Style.Look) ![:0]u8 {
         \\window.nom .nom-question button.nom-close-confirm:hover {{
         \\  background-color: alpha(#{[error_color]x:0>6}, 0.24);
         \\}}
+        \\window.nom .nom-uploads {{ margin: 5px 8px 4px; font-size: 14px; font-weight: 500; }}
+        \\window.nom .nom-upload-icon,
+        \\window.nom .nom-upload-words,
+        \\window.nom .nom-uploads .nom-card-percent {{ color: #{[muted]x:0>6}; }}
+        \\window.nom .nom-upload-words {{ font-size: 0.86em; }}
+        \\window.nom .nom-uploads-scroll {{ margin-right: -14px; }}
+        \\window.nom .nom-uploads-scroll scrollbar {{ padding: 0; border: none; background: none; }}
+        \\window.nom .nom-uploads-scroll scrollbar > range > trough {{ min-width: 4px; margin: 0; border: none; background: none; }}
+        \\window.nom .nom-uploads-scroll scrollbar > range > trough > slider {{ min-width: 4px; margin: 0; border: none; border-radius: 999px; background-color: alpha(#{[text]x:0>6}, 0.35); }}
+        \\window.nom .nom-uploads-more {{ min-width: 12px; min-height: 1px; margin: 0 -6px; background-color: alpha(#{[text]x:0>6}, 0.15); }}
+        \\window.nom .nom-uploads.nom-uploads-scrolls {{ margin-bottom: -2px; }}
         \\window.nom .nom-card {{ margin: 4px 4px 2px 4px; min-width: 14em; }}
         \\window.nom .nom-card-title {{ font-weight: bold; }}
         \\window.nom .nom-card-place,
@@ -533,6 +553,7 @@ fn css(a: std.mem.Allocator, look: Style.Look) ![:0]u8 {
         \\}}
         \\window.nom .nom-pane-terminal-name {{
         \\  font-weight: 500;
+        \\  margin-right: 4px;
         \\}}
         \\window.nom .nom-toast {{
         \\  min-width: 320px;
@@ -543,10 +564,17 @@ fn css(a: std.mem.Allocator, look: Style.Look) ![:0]u8 {
         \\  box-shadow: 0 4px 14px alpha(black, 0.28);
         \\}}
         \\window.nom .nom-toast-title {{ font-weight: 600; }}
+        \\window.nom .nom-toast-open {{ border-radius: 22px; padding-bottom: 12px; }}
+        \\window.nom .nom-toast-folds .nom-toast-head,
+        \\window.nom .nom-toast-open > image {{ min-height: 28px; }}
+        \\window.nom .nom-toast-open .nom-toast-body {{ margin-top: -3px; }}
+        \\window.nom .nom-toast button.nom-toast-fold {{ min-width: 20px; min-height: 20px; padding: 0; }}
+        \\window.nom .nom-toast-open > button.nom-toast-close {{ margin: 2px 0; }}
         \\window.nom .nom-toast-body {{ color: #{[muted]x:0>6}; font-size: 0.9em; }}
         \\window.nom .nom-toast-warning > image, window.nom .nom-toast-warning .nom-toast-title {{ color: #{[warning]x:0>6}; }}
         \\window.nom .nom-toast-error > image, window.nom .nom-toast-error .nom-toast-title {{ color: #{[error_color]x:0>6}; }}
-        \\window.nom .nom-toast button.pill {{
+        \\window.nom .nom-toast button.pill,
+        \\window.nom .nom-uploads button.pill {{
         \\  padding: 2px 12px;
         \\  min-height: 24px;
         \\  background-color: alpha(#{[text]x:0>6}, 0.12);
@@ -664,7 +692,8 @@ fn css(a: std.mem.Allocator, look: Style.Look) ![:0]u8 {
         \\window.nom .nom-pane:not(.nom-pane-focused) .nom-pane-body,
         \\window.nom .nom-pane:not(.nom-pane-focused) .nom-pane-title > box,
         \\window.nom:backdrop .nom-fade-window .nom-pane-body,
-        \\window.nom:backdrop .nom-fade-window .nom-pane-title > box {{ opacity: {[inactive_content]d:.2}; }}
+        \\window.nom:backdrop .nom-fade-window .nom-pane-title > box,
+        \\window.nom:backdrop .nom-fade-window .nom-pane-focused .nom-pane-titlebar:not(:hover) .nom-pane-buttons {{ opacity: {[inactive_content]d:.2}; }}
         \\{[rules]s}
         \\{[settings_rules]s}
         \\window.nom popover contents button {{ transition: background-color {[motion_ms]d}ms ease-out, box-shadow {[motion_ms]d}ms ease-out; }}

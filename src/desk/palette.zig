@@ -179,8 +179,6 @@ fn tierTabsFirst(group: Group, best: u32) u32 {
     return tier_top - @intFromBool(group != .tabs);
 }
 
-/// Whether two items share a run: level 0 their group and heading, level 1
-/// their session under it too.
 fn sameRun(x: Item, y: Item, level: usize) bool {
     return x.group == y.group and std.mem.eql(u8, x.head, y.head) and (level == 0 or std.mem.eql(u8, x.sub, y.sub));
 }
@@ -313,8 +311,6 @@ test "a query keeps the rows it spells in order, word starts and title matches f
     try Ranked.is("otes", &any, 1, &.{1});
     try Ranked.is("cargo ork", &any, 1, &.{2});
     try Ranked.is("notes", &any, 2, &.{});
-    // A list highlights the row of its first shown item that is ticked while
-    // the query is empty, and its first row once there is one.
     const ticked = [_]bool{ false, true, true, false };
     try std.testing.expectEqual(@as(usize, 1), highlight("", &.{ 3, 2, 1 }, &ticked));
     try std.testing.expectEqual(@as(usize, 0), highlight("z", &.{ 3, 2, 1 }, &ticked));

@@ -29,8 +29,6 @@ pub fn termTitle(f: *const store.Facts, prefer_generated: bool) []const u8 {
     return if (prefer_generated and rowOf(f.title_owner) == 0) "" else f.title;
 }
 
-/// A tab's title in two parts: its name, and the directory after a shell's
-/// name, which the sidebar shows grey.
 pub const Tab = struct { name: []const u8, dir: []const u8 = "" };
 
 pub fn tabParts(w: *const api.Window, facts: ?*const store.Facts, prefer_generated: bool, buf: *Buf, dir_buf: *Buf) Tab {
@@ -52,11 +50,16 @@ fn named(b: ?*const api.Block, buf: *Buf) ?Tab {
 
 fn running(facts: ?*const store.Facts, prefer_generated: bool, buf: *Buf, dir_buf: *Buf) ?Tab {
     const f = facts orelse return null;
+    if (titleOrProgram(f, prefer_generated, buf, dir_buf)) |parts| return parts;
+    const dir = directory(f, dir_buf);
+    return if (dir.len > 0) .{ .name = dir } else null;
+}
+
+fn titleOrProgram(f: *const store.Facts, prefer_generated: bool, buf: *Buf, dir_buf: *Buf) ?Tab {
     const set = termTitle(f, prefer_generated);
     if (set.len > 0) return .{ .name = cut(set, buf) };
-    const dir = directory(f, dir_buf);
-    if (f.process.len > 0) return .{ .name = cut(displayName(f.process), buf), .dir = dir };
-    return if (dir.len > 0) .{ .name = dir } else null;
+    if (f.process.len == 0) return null;
+    return .{ .name = cut(displayName(f.process), buf), .dir = directory(f, dir_buf) };
 }
 
 pub fn displayName(process: []const u8) []const u8 {
@@ -67,21 +70,18 @@ pub fn displayName(process: []const u8) []const u8 {
 pub fn tab(w: *const api.Window, facts: ?*const store.Facts, prefer_generated: bool, buf: *Buf) []const u8 {
     var name_buf: Buf = undefined;
     var dir_buf: Buf = undefined;
-    const parts = tabParts(w, facts, prefer_generated, &name_buf, &dir_buf);
+    return line(tabParts(w, facts, prefer_generated, &name_buf, &dir_buf), buf);
+}
+
+pub fn line(parts: Tab, buf: *Buf) []const u8 {
     if (parts.dir.len == 0) return cut(parts.name, buf);
     return std.fmt.bufPrint(buf, "{s} {s}", .{ parts.name, parts.dir }) catch cut(parts.name, buf);
 }
 
-/// A pane's title: the name given it, else its terminal's title, else its
-/// program.
-pub fn pane(b: *const api.Block, facts: ?*const store.Facts, prefer_generated: bool, buf: *Buf) []const u8 {
-    if (blockNamed(b)) return cut(b.label, buf);
-    if (facts) |f| {
-        const set = termTitle(f, prefer_generated);
-        if (set.len > 0) return cut(set, buf);
-        if (f.process.len > 0) return cut(displayName(f.process), buf);
-    }
-    return cut(b.label, buf);
+pub fn pane(b: *const api.Block, facts: ?*const store.Facts, prefer_generated: bool, buf: *Buf, dir_buf: *Buf) Tab {
+    if (named(b, buf)) |given| return given;
+    if (facts) |f| if (titleOrProgram(f, prefer_generated, buf, dir_buf)) |parts| return parts;
+    return .{ .name = cut(b.label, buf) };
 }
 
 pub fn directory(f: *const store.Facts, buf: *Buf) []const u8 {
@@ -214,9 +214,6 @@ test "a tab's title: its name, else the focused pane's title, else process and d
     try testing.expectEqualStrings("zsh /srv/www", tab(&default, &f, true, &buf));
     f.title = @constCast("vim notes.md");
     try testing.expectEqualStrings("vim notes.md", tab(&default, &f, true, &buf));
-    // Prefer Generated Titles: a title a shell set gives way to the program
-    // and its directory; one its program set stays, and with the setting off
-    // every title shows.
     f.title_owner = @constCast("zsh");
     try testing.expectEqualStrings("zsh /srv/www", tab(&default, &f, true, &buf));
     try testing.expectEqualStrings("vim notes.md", tab(&default, &f, false, &buf));
@@ -256,17 +253,30 @@ test "a tab's title: its name, else the focused pane's title, else process and d
     try testing.expectEqualStrings("Window abcdef12", tab(&default, null, true, &buf));
 }
 
-test "a pane's name: the name given it, else its title, else its program; a program's icon" {
+test "a pane's title: the name given it alone, else its terminal's title alone, else its program and directory, else its label; a program's icon" {
     var buf: Buf = undefined;
+    var dir_buf: Buf = undefined;
     var b: api.Block = .{ .block_id = api.testId(api.BlockId, 0xabcdef12), .label = "shell", .flavor = "com.superlogical.terminal.shell" };
-    try testing.expectEqualStrings("shell", pane(&b, null, true, &buf));
-    var f: store.Facts = .{ .process = @constCast("ssh"), .title = @constCast("deploy"), .title_owner = @constCast("bash") };
-    try testing.expectEqualStrings("ssh", pane(&b, &f, true, &buf));
-    try testing.expectEqualStrings("deploy", pane(&b, &f, false, &buf));
+    try testing.expectEqualStrings("shell", pane(&b, null, true, &buf, &dir_buf).name);
+    var f: store.Facts = .{ .process = @constCast("ssh"), .cwd = @constCast("/home/a/src"), .home = @constCast("/home/a"), .title = @constCast("deploy"), .title_owner = @constCast("bash") };
+    const program = pane(&b, &f, true, &buf, &dir_buf);
+    try testing.expectEqualStrings("ssh", program.name);
+    try testing.expectEqualStrings("~/src", program.dir);
+    const titled = pane(&b, &f, false, &buf, &dir_buf);
+    try testing.expectEqualStrings("deploy", titled.name);
+    try testing.expectEqualStrings("", titled.dir);
     b.label = "lane";
-    try testing.expectEqualStrings("lane", pane(&b, &f, true, &buf));
+    const given = pane(&b, &f, true, &buf, &dir_buf);
+    try testing.expectEqualStrings("lane", given.name);
+    try testing.expectEqualStrings("", given.dir);
+    try testing.expectEqualStrings("lane", pane(&b, &f, false, &buf, &dir_buf).name);
     b.label = "shell";
-    try testing.expectEqualStrings("Neovim", pane(&b, &.{ .process = @constCast("nvim") }, true, &buf));
+    const nvim = pane(&b, &.{ .process = @constCast("nvim"), .cwd = @constCast("/srv/www") }, true, &buf, &dir_buf);
+    try testing.expectEqualStrings("Neovim", nvim.name);
+    try testing.expectEqualStrings("/srv/www", nvim.dir);
+    const bare = pane(&b, &.{ .cwd = @constCast("/srv/www") }, true, &buf, &dir_buf);
+    try testing.expectEqualStrings("shell", bare.name);
+    try testing.expectEqualStrings("", bare.dir);
     const Case = struct { argv0: []const u8 = "", process: []const u8, want: []const u8 };
     const cases = [_]Case{
         .{ .process = "ssh", .want = "nom-program-remote-symbolic" },
@@ -300,8 +310,6 @@ test "a pane's name: the name given it, else its title, else its program; a prog
         const p: store.Facts = .{ .argv0 = @constCast(case.argv0), .process = @constCast(case.process) };
         try testing.expectEqualStrings(case.want, paneIcon(&p));
     }
-    // A pane's icon: its record's effective_app over its app over the
-    // process, an unknown id falling through.
     try testing.expectEqualStrings("nom-program-shell-symbolic", paneIcon(null));
     defer f.status.deinit(testing.allocator);
     try f.status.append(testing.allocator, .{ .id = @constCast(""), .state = .working, .effective_app = @constCast("claude") });
@@ -314,7 +322,6 @@ test "a pane's name: the name given it, else its title, else its program; a prog
     f.status.items[0].app = @constCast("");
     f.process = @constCast("ssh");
     try testing.expectEqualStrings("nom-program-remote-symbolic", paneIcon(&f));
-    // The tile follows the same program: Claude Code's while its process is node.
     try testing.expectEqual(Tile.remote, paneTile(&f));
     f.status.items[0].effective_app = @constCast("claude");
     f.process = @constCast("node");

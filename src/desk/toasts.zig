@@ -1,25 +1,21 @@
-//! Toasts: a queue of in-app notices with kinds, buttons and lifetimes, the newest three shown at the Notification Position.
+//! Toasts: a queue of in-app notices with kinds, buttons and lifetimes, the newest three shown at the Notification Position; a notice that folds is held small or open here, with the sign-in link its Try Again repeats.
 //! Building block: Toasts.
 const std = @import("std");
+const forwards = @import("forwards.zig");
 
 /// The owner's identity for a notice. Showing a toast with a key already
 /// shown replaces it in place. Each domain adds its own keys.
 pub const Key = union(enum) {
     /// "Open link in Terminal?" for the link the owner numbered.
     link_ask: u64,
-    /// A link that wasn't opened, and why.
     link_failed,
     /// init.lua's problems.
     config_problems,
     /// config.toml's problems, beside init.lua's.
     config_problems_nom,
-    /// shortcuts.json's problem, beside init.lua's.
     shortcuts_problems,
-    /// What Reload Config did.
     config_reload,
-    /// What Copy Config File Path did.
     config_path,
-    /// A setting that couldn't be written to config.toml.
     config_save,
     /// What Copy Shortcuts as Lua and Reset All Shortcuts did.
     shortcuts_done,
@@ -27,12 +23,10 @@ pub const Key = union(enum) {
     about_copied,
     /// A rex skill call that Settings › Integrations made and that failed.
     integration,
-    /// What Import Theme File did.
     theme_import,
     audio: struct { host: @import("store.zig").HostHandle, flavor: @import("../rex/audio.zig").Flavor },
     /// A failed server action, numbered by its owner.
     action_failed: u64,
-    /// A failed call made for the person's act, one toast per act.
     call_failed: @import("failure.zig").Act,
     undo_end,
     preview_nothing,
@@ -41,8 +35,6 @@ pub const Key = union(enum) {
     /// A forward this run's child runs, by its pid: Forwarding, with Copy
     /// Link and Close Forward.
     forward: i32,
-    /// A forward that didn't start, by its child's pid, or 0 for one that
-    /// never had a child.
     forward_failed: i32,
     /// A download, numbered by its owner: Downloading with Cancel, then
     /// Downloaded with Show in Folder.
@@ -52,7 +44,6 @@ pub const Key = union(enum) {
     /// it runs, and Couldn't upload when it fails or a drop is refused.
     upload: u64,
     upload_failed: u64,
-    /// Copy Block ID's "Copied block ID".
     block_id_copied,
     /// The warning that the server stops on its own, once per process.
     exits_empty,
@@ -72,6 +63,7 @@ pub const Key = union(enum) {
 pub const Kind = enum { info, warning, @"error" };
 pub const Icon = enum { none, info, warning, @"error", link, spinner, key, split };
 pub const Button = struct { label: []const u8, id: u32 };
+pub const Fold = enum { none, shut, open };
 
 pub const Toast = struct {
     key: Key,
@@ -82,12 +74,13 @@ pub const Toast = struct {
     keeps_end: bool = false,
     two_lines: bool = false,
     buttons: [2]?Button = .{ null, null },
+    fold: Fold = .none,
+    again: ?forwards.Ask = null,
     /// When it goes by itself; null stays until closed or answered.
     expires_ms: ?u64 = null,
     stays: bool = false,
 };
 
-/// Where the toasts sit in the window, the Notification Position.
 pub const Position = enum {
     top_left,
     top_center,
@@ -132,30 +125,55 @@ pub const Queue = struct {
         var held = try self.own(t);
         errdefer self.release(held);
         held.expires_ms = if (lifetime(t)) |ms| now_ms + ms else null;
-        for (self.items.items) |*old| if (old.key.eql(t.key)) {
+        if (self.find(t.key)) |old| {
             self.release(old.*);
             old.* = held;
             return;
-        };
+        }
         try self.items.append(self.alloc, held);
     }
 
-    pub fn dismiss(self: *Queue, key: Key) bool {
-        for (self.items.items, 0..) |t, i| if (t.key.eql(key)) {
-            self.release(self.items.orderedRemove(i));
-            return true;
+    pub fn toggle(self: *Queue, key: Key) bool {
+        const t = self.find(key) orelse return false;
+        t.fold = switch (t.fold) {
+            .none => return false,
+            .shut => .open,
+            .open => .shut,
         };
-        return false;
+        return true;
     }
 
-    /// Closes the newest toast, the one nearest the window's edge.
+    pub fn openNewest(self: *Queue) ?Key {
+        const newest = self.items.items[self.items.items.len - self.visible().len ..];
+        var it = std.mem.reverseIterator(newest);
+        while (it.nextPtr()) |t| if (t.fold != .none) {
+            t.fold = .open;
+            return t.key;
+        };
+        return null;
+    }
+
+    fn find(self: *Queue, key: Key) ?*Toast {
+        for (self.items.items) |*t| if (t.key.eql(key)) return t;
+        return null;
+    }
+
+    pub fn take(self: *Queue, key: Key) ?Toast {
+        for (self.items.items, 0..) |t, i| if (t.key.eql(key)) return self.items.orderedRemove(i);
+        return null;
+    }
+
+    pub fn dismiss(self: *Queue, key: Key) bool {
+        self.release(self.take(key) orelse return false);
+        return true;
+    }
+
     pub fn dismissNewest(self: *Queue) bool {
         const t = self.items.pop() orelse return false;
         self.release(t);
         return true;
     }
 
-    /// Removes the toasts whose time is up.
     pub fn expire(self: *Queue, now_ms: u64) void {
         var i: usize = 0;
         while (i < self.items.items.len) {
@@ -176,7 +194,6 @@ pub const Queue = struct {
         return next;
     }
 
-    /// The newest three, oldest first: the last is nearest the edge.
     pub fn visible(self: *const Queue) []const Toast {
         const all = self.items.items;
         return all[all.len - @min(all.len, shown_max) ..];
@@ -193,20 +210,23 @@ pub const Queue = struct {
         for (t.buttons, 0..) |b, i| if (b) |x| {
             held.buttons[i] = .{ .label = try self.alloc.dupe(u8, x.label), .id = x.id };
         };
+        if (t.again) |again| held.again = try again.dupe(self.alloc);
         return held;
     }
 
-    fn release(self: *Queue, t: Toast) void {
+    pub fn release(self: *Queue, t: Toast) void {
         self.alloc.free(t.title);
         self.alloc.free(t.body);
         for (t.buttons) |b| if (b) |x| self.alloc.free(x.label);
+        if (t.again) |again| again.free(self.alloc);
     }
 };
 
 const testing = std.testing;
 const fixture = @import("fixture.zig");
+const api = @import("../rex/api.zig");
 
-test "toasts: replace in place, lifetimes by kind, buttons and asks, the newest three, and dismissal" {
+test "toasts: replace in place, lifetimes by kind, buttons and asks, the newest three, dismissal, a folding notice's opening, and a taken one leaving the queue with its own copy of its sign-in link" {
     var q: Queue = .{ .alloc = testing.allocator };
     defer q.deinit();
     var buf: [shown_max][]const u8 = undefined;
@@ -223,11 +243,9 @@ test "toasts: replace in place, lifetimes by kind, buttons and asks, the newest 
         try q.show(case.t, 1000);
         try testing.expectEqual(case.expires, q.items.items[q.items.items.len - 1].expires_ms);
     }
-    // At most three show, the newest last, nearest the edge.
     try testing.expectEqualDeep(&[_][]const u8{ "1 problem", "Action failed", "Open link in Terminal?" }, fixture.titles(&q, &buf));
     try testing.expectEqual(@as(?u64, 1000 + info_ms), q.nextExpiry());
 
-    // An update keeps its place, and a timed one's time starts again.
     var text: [16]u8 = undefined;
     try q.show(.{ .key = .config_problems, .kind = .warning, .title = try std.fmt.bufPrint(&text, "{d} problems", .{2}) }, 3000);
     text[0] = 'X';
@@ -236,7 +254,6 @@ test "toasts: replace in place, lifetimes by kind, buttons and asks, the newest 
     try testing.expectEqual(@as(?u64, 3000 + info_button_ms), q.items.items[1].expires_ms);
     try testing.expectEqualStrings("Open", q.items.items[1].buttons[0].?.label);
 
-    // Expiry at the edge: not a millisecond early.
     q.expire(1000 + info_ms - 1);
     try testing.expectEqual(@as(usize, 5), q.items.items.len);
     q.expire(1000 + info_ms);
@@ -245,7 +262,6 @@ test "toasts: replace in place, lifetimes by kind, buttons and asks, the newest 
     try testing.expectEqual(@as(?u64, null), q.nextExpiry());
     q.expire(std.math.maxInt(u64));
 
-    // Dismiss Notice closes the newest; a key closes its own.
     try testing.expect(q.dismissNewest());
     try testing.expectEqualDeep(&[_][]const u8{ "2 problems", "Action failed" }, fixture.titles(&q, &buf));
     try testing.expect(q.dismiss(.config_problems));
@@ -253,4 +269,38 @@ test "toasts: replace in place, lifetimes by kind, buttons and asks, the newest 
     try testing.expectEqualDeep(&[_][]const u8{"Action failed"}, fixture.titles(&q, &buf));
     try testing.expect(q.dismissNewest());
     try testing.expect(!q.dismissNewest());
+
+    var url = "https://sign.invalid/in?state=secret".*;
+    const folding: Toast = .{ .key = .{ .forward_failed = 1 }, .kind = .@"error", .title = "one", .fold = .shut, .again = .{ .host = @fromBackingInt(1), .session = api.testId(api.SessionId, 1), .target = "http://localhost:54545", .url = &url, .bind = "::1", .sign_in = .{ .block = null, .seen = true } } };
+    const second: Toast = .{ .key = .{ .forward_failed = 2 }, .kind = .@"error", .title = "two", .fold = .shut };
+    const plain: Toast = .{ .key = .{ .action_failed = 1 }, .kind = .@"error", .title = "plain" };
+    var held: Queue = .{ .alloc = testing.allocator };
+    defer held.deinit();
+    try held.show(folding, 0);
+    url[0] = 'X';
+    try testing.expect(held.toggle(folding.key));
+    try testing.expectEqual(Fold.open, held.items.items[0].fold);
+    try held.show(second, 0);
+    try testing.expectEqual(Fold.open, held.items.items[0].fold);
+    try testing.expectEqual(Fold.shut, held.items.items[1].fold);
+    try testing.expect(held.toggle(folding.key));
+    try testing.expectEqual(Fold.shut, held.items.items[0].fold);
+    try held.show(plain, 0);
+    try testing.expect(!held.toggle(plain.key));
+    try testing.expectEqual(Fold.none, held.items.items[2].fold);
+
+    try testing.expect(held.openNewest().?.eql(second.key));
+    try testing.expectEqual(Fold.open, held.items.items[1].fold);
+    try testing.expectEqual(Fold.shut, held.items.items[0].fold);
+    try testing.expect(held.dismiss(second.key));
+    try held.show(.{ .key = .{ .action_failed = 2 }, .title = "plain" }, 0);
+    try held.show(.{ .key = .{ .action_failed = 3 }, .title = "plain" }, 0);
+    try testing.expectEqual(@as(?Key, null), held.openNewest());
+
+    const taken = held.take(folding.key).?;
+    defer held.release(taken);
+    try testing.expectEqualStrings("https://sign.invalid/in?state=secret", taken.again.?.url.?);
+    try testing.expectEqualStrings("::1", taken.again.?.bind);
+    try testing.expect(taken.again.?.sign_in.?.seen);
+    try testing.expect(held.take(folding.key) == null);
 }

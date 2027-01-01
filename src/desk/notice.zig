@@ -21,8 +21,6 @@ pub fn fileProblems(a: std.mem.Allocator, key: toasts.Key, file_name: []const u8
     };
 }
 
-/// config.toml's problems as lines: "config.toml:12: <message>", or
-/// "config.toml: <message>" for the file as a whole.
 pub fn configLines(a: std.mem.Allocator, problems: []const @import("config.zig").Problem) error{OutOfMemory}![]const []const u8 {
     const lines = try a.alloc([]const u8, problems.len);
     for (problems, lines) |p, *line| line.* = if (p.line == 0)
@@ -100,6 +98,10 @@ pub fn reloadFailed(why: []const u8) Toast {
     return .{ .key = .config_reload, .kind = .@"error", .icon = .@"error", .title = "Couldn't reload config", .body = why };
 }
 
+pub fn notConnected(buf: *[160]u8, host: []const u8) []const u8 {
+    return std.fmt.bufPrint(buf, "{s} is not connected.", .{host}) catch "The server is not connected.";
+}
+
 /// For a desk whose own server isn't on a local socket: rex's docs say only
 /// that a reload is refused over a remote connection.
 pub const not_local = "init.lua reloads only over its server's local socket. Run rex config reload on that computer.";
@@ -150,7 +152,6 @@ pub fn importFailed(a: std.mem.Allocator, why: []const u8) error{OutOfMemory}!To
     return .{ .key = .theme_import, .kind = .@"error", .icon = .@"error", .title = "Couldn't import theme", .body = try std.fmt.allocPrint(a, "Couldn't read the theme file. {s}", .{why}) };
 }
 
-/// Why a theme file doesn't import, one sentence per `Theme.ParseError`, or the OS's word for a read.
 pub fn importReason(err: anyerror) []const u8 {
     return switch (err) {
         error.InvalidThemeColor => "A colour isn't #RRGGBB.",
@@ -227,8 +228,6 @@ test "a file's problems: the count and the file in the title, the first line bel
     try testing.expectEqualStrings("FileNotFound", importReason(error.FileNotFound));
     try testing.expectEqualStrings("The iTerm colour file holds no colours nom can read.", importReason(error.InvalidItermTheme));
 
-    // A failed action names its session and title, then rex's message to
-    // its first line; a key's failure names the key; no session, no prefix.
     const boom = try failed(a, "nomtest", "Raise an error", "init.lua:75: nomtest boom\nstack traceback:\n\t[G]: in function 'error'");
     try testing.expectEqualStrings("Action failed", boom.title);
     try testing.expectEqualStrings("nomtest: Raise an error could not be completed. init.lua:75: nomtest boom", boom.body);

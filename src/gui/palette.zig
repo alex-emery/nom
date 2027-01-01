@@ -1,4 +1,4 @@
-//! The command palette's widgets: a chip, a text entry, Go to Anything's segment bar, a list in groups, under host and session headings or a box's row, a footer, the shortcut recorder, Go to Directory's folder list, a waiting login's text and links, ssh's question and its masked field, and the person's answer with what it means, given when the box opens and gone when it closes or another replaces it.
+//! The command palette's widgets: a chip, a text entry, Go to Anything's segment bar, a list in groups, under host and session headings or a box's row, a footer, the shortcut recorder, Go to Directory's folder list, a waiting login's text and links, ssh's question and its masked field, locked while its answer signs in, and the person's answer with what it means, given when the box opens and gone when it closes or another replaces it.
 //! Building block: The palette.
 const std = @import("std");
 const g = @import("gobject.zig");
@@ -67,7 +67,7 @@ pub const Asking = union(enum) {
     setting: usize,
 };
 
-pub const HostQuestion = struct { host: store_mod.HostHandle, serial: u32 };
+pub const HostQuestion = struct { host: store_mod.HostHandle, serial: ?u32 };
 
 pub const Pick = union(enum) {
     desk: rows.Pick,
@@ -111,6 +111,7 @@ pub const Opts = struct {
     hint: []const u8 = "",
     pick_only: bool = false,
     cancels: bool = false,
+    signing_in: bool = false,
     settles: bool = false,
     theirs: bool = false,
 };
@@ -123,6 +124,7 @@ pub const Palette = struct {
     chip: *c.GtkWidget,
     heading: *c.GtkWidget,
     entry: *c.GtkWidget,
+    spinner: *c.GtkWidget,
     scroller: *c.GtkWidget,
     scroll: *c.GtkAdjustment,
     list: *c.GtkWidget,
@@ -163,6 +165,7 @@ pub const Palette = struct {
             .chip = c.gtk_label_new("").?,
             .heading = c.gtk_label_new("").?,
             .entry = c.gtk_entry_new().?,
+            .spinner = c.adw_spinner_new().?,
             .scroller = c.gtk_scrolled_window_new().?,
             .scroll = undefined,
             .list = c.gtk_list_box_new().?,
@@ -187,7 +190,14 @@ pub const Palette = struct {
         c.gtk_widget_set_hexpand(self.entry, 1);
         c.gtk_entry_set_icon_activatable(@ptrCast(self.entry), c.GTK_ENTRY_ICON_PRIMARY, 0);
         c.gtk_box_append(@ptrCast(self.head), self.entry);
-        c.gtk_box_append(@ptrCast(self.root), self.head);
+        const field = c.gtk_overlay_new().?;
+        c.gtk_overlay_set_child(@ptrCast(field), self.head);
+        c.gtk_widget_add_css_class(self.spinner, "nom-palette-spinner");
+        c.gtk_widget_set_halign(self.spinner, c.GTK_ALIGN_END);
+        c.gtk_widget_set_valign(self.spinner, c.GTK_ALIGN_CENTER);
+        c.gtk_widget_set_margin_end(self.spinner, 9);
+        c.gtk_overlay_add_overlay(@ptrCast(field), self.spinner);
+        c.gtk_box_append(@ptrCast(self.root), field);
         c.gtk_box_append(@ptrCast(self.root), self.bar);
         c.gtk_widget_add_css_class(self.note, "nom-palette-detail");
         c.gtk_widget_set_margin_top(self.note, 6);
@@ -199,14 +209,14 @@ pub const Palette = struct {
         c.gtk_widget_add_css_class(self.note_scroller, "nom-palette-note");
         fitHeight(self.note_scroller, 200);
         c.gtk_box_append(@ptrCast(self.root), self.note_scroller);
-        g.connect(self.entry, "changed", &onChanged, self);
-        g.connect(self.entry, "activate", &onActivate, self);
+        g.connect(self.entry, "changed", g.bind(Palette, Palette.onChanged), self);
+        g.connect(self.entry, "activate", g.bind(Palette, Palette.onActivate), self);
         const keys = c.gtk_event_controller_key_new().?;
         c.gtk_event_controller_set_propagation_phase(keys, c.GTK_PHASE_CAPTURE);
         g.connect(keys, "key-pressed", &onKey, self);
         c.gtk_widget_add_controller(self.head, keys);
         const focus = c.gtk_event_controller_focus_new().?;
-        g.connect(focus, "leave", &onLeave, self);
+        g.connect(focus, "leave", g.bind(Palette, Palette.onLeave), self);
         c.gtk_widget_add_controller(self.head, focus);
         self.scroll = c.gtk_scrolled_window_get_vadjustment(@ptrCast(self.scroller)).?;
         fitHeight(self.scroller, 360);
@@ -325,10 +335,6 @@ pub const Palette = struct {
         self.show(chip, opts);
     }
 
-    pub fn touched(self: *const Palette) bool {
-        return !std.mem.eql(u8, g.editableText(self.entry), self.opts.value);
-    }
-
     fn show(self: *Palette, chip: []const u8, opts: Opts) void {
         const a = self.arena.allocator();
         self.opts = opts;
@@ -364,6 +370,9 @@ pub const Palette = struct {
         c.gtk_widget_set_visible(self.note_scroller, @intFromBool(opts.record or opts.note.len > 0));
         c.gtk_entry_set_icon_from_icon_name(@ptrCast(self.entry), c.GTK_ENTRY_ICON_PRIMARY, if (self.asks_text) null else "system-search-symbolic");
         c.gtk_widget_set_visible(c.gtk_widget_get_parent(self.scroller), @intFromBool(!opts.record and !(opts.pick_only and self.items.len == 0)));
+        g.setClass(self.root, "nom-signing-in", opts.signing_in);
+        c.gtk_widget_set_visible(self.spinner, @intFromBool(opts.signing_in));
+        c.gtk_editable_set_editable(@ptrCast(self.entry), @intFromBool(!opts.signing_in));
         self.open = true;
         self.replaceBuffer();
         c.gtk_editable_set_text(@ptrCast(self.entry), (a.dupeSentinel(u8, opts.value, 0) catch return).ptr);
@@ -398,7 +407,7 @@ pub const Palette = struct {
         c.gtk_label_set_text(@ptrCast(self.heading), title);
         c.gtk_widget_set_visible(self.heading, @intFromBool(self.opts.pick_only));
         c.gtk_widget_set_focusable(self.head, @intFromBool(self.opts.pick_only));
-        c.gtk_widget_set_margin_top(self.head, if (self.opts.pick_only) 6 else 0);
+        c.gtk_widget_set_margin_top(c.gtk_widget_get_parent(self.head), if (self.opts.pick_only) 6 else 0);
         c.gtk_widget_set_visible(from, 1);
         _ = c.gtk_widget_grab_focus(from);
         c.gtk_widget_set_visible(self.entry, @intFromBool(!self.opts.pick_only));
@@ -456,7 +465,7 @@ pub const Palette = struct {
         var buf: [600]u8 = undefined;
         if (self.opts.record) return c.gtk_widget_set_visible(self.footer, 0);
         if (self.asks_text) {
-            if (prompts.boxRow(self.opts.box, query, &buf)) |r| self.addRow(.{ .title = r.text, .chord = r.chord }, .empty, null);
+            if (prompts.boxRow(self.opts.box, query, &buf)) |r| self.addRow(.{ .title = r.text, .chord = if (self.opts.signing_in) "" else r.chord }, .empty, null);
             if (self.opts.cancels) self.addRow(.{ .title = "Cancel", .chord = hosts.cancel_chord }, .empty, null);
         } else {
             self.shown = ranking.rank(self.alloc, query, self.items, if (self.opts.segments.len > 0 or self.opts.headed) self.opts.segment else null) catch return;
@@ -492,6 +501,10 @@ pub const Palette = struct {
             highlighted = port.at;
         }
         self.select(highlighted);
+        if (self.opts.signing_in) {
+            self.pick(null);
+            c.gtk_widget_set_sensitive(@ptrCast(c.gtk_list_box_get_row_at_index(@ptrCast(self.list), 0)), 0);
+        }
         const multiple = self.opts.multiple and !self.asks_text;
         c.gtk_widget_set_visible(self.footer, @intFromBool(self.opts.root or multiple));
         var n: usize = 0;
@@ -611,10 +624,7 @@ pub const Palette = struct {
                 c.gtk_widget_set_hexpand(l, 1);
                 c.gtk_box_append(@ptrCast(line), l);
                 if (it.adds) {
-                    const add = c.gtk_button_new_from_icon_name("nom-new-session-symbolic").?;
-                    c.gtk_widget_add_css_class(add, "flat");
-                    c.gtk_widget_set_tooltip_text(add, "New Session");
-                    c.gtk_widget_set_focus_on_click(add, 0);
+                    const add = g.flatButton("nom-new-session-symbolic", "New Session");
                     c.g_object_set_data(@ptrCast(add), "nom-item", @ptrFromInt(self.shown[i] + 1));
                     g.connect(add, "clicked", &onAdd, self);
                     c.gtk_box_append(@ptrCast(line), add);
@@ -651,6 +661,7 @@ pub const Palette = struct {
     /// answers the typed text; Enter with no row answers a plain box's text.
     fn choose(self: *Palette, at: ?usize) void {
         if (self.settling != 0) return;
+        if (self.opts.cancels) return self.answerSsh(at);
         if (at) |i| if (i < self.shown.len) {
             const index = self.shown[i];
             if (!self.opts.multiple) return self.closeWith(.{ .chosen = index });
@@ -660,10 +671,6 @@ pub const Palette = struct {
         if (self.opts.folders) return self.closeWith(.here);
         const text = g.editableText(self.entry);
         var buf: [600]u8 = undefined;
-        if (self.opts.box == .secret) {
-            if (at == 1) return self.closeWith(.cancelled);
-            return self.closeWith(.{ .secret = prompts.boxRow(self.opts.box, text, &buf).?.submits orelse return });
-        }
         const answer = if (!self.asks_text)
             (if (self.opts.allow_other or self.other) text else return)
         else if (prompts.boxRow(self.opts.box, text, &buf)) |r| (r.submits orelse return) else if (self.opts.box == .plain) text else return self.close();
@@ -671,6 +678,13 @@ pub const Palette = struct {
         const held = self.alloc.dupe(u8, answer) catch return;
         defer self.alloc.free(held);
         self.closeWith(.{ .typed = held });
+    }
+
+    fn answerSsh(self: *Palette, at: ?usize) void {
+        if (at == 1) return self.closeWith(.cancelled);
+        var buf: [600]u8 = undefined;
+        const answer: Answer = if (self.opts.pick_only) .{ .chosen = at orelse return } else .{ .secret = prompts.boxRow(self.opts.box, g.editableText(self.entry), &buf).?.submits orelse return };
+        self.calls.closed(self.calls.ctx, self.asking, self.picks, answer);
     }
 
     fn onAdd(button: *c.GtkButton, data: ?*anyopaque) callconv(.c) void {
@@ -691,14 +705,12 @@ pub const Palette = struct {
         self.filter();
     }
 
-    fn onChanged(_: *c.GtkEditable, data: ?*anyopaque) callconv(.c) void {
-        const self: *Palette = @ptrCast(@alignCast(data));
+    fn onChanged(self: *Palette) void {
         if (self.open and self.opts.record and g.editableText(self.entry).len > 0) return c.gtk_editable_set_text(@ptrCast(self.entry), "");
         if (self.open) self.filter();
     }
 
-    fn onActivate(_: *c.GtkEntry, data: ?*anyopaque) callconv(.c) void {
-        const self: *Palette = @ptrCast(@alignCast(data));
+    fn onActivate(self: *Palette) void {
         self.choose(self.selected());
     }
 
@@ -707,7 +719,7 @@ pub const Palette = struct {
         self.choose(@intCast(c.gtk_list_box_row_get_index(row)));
     }
 
-    fn onKey(keys: *c.GtkEventControllerKey, keyval: c.guint, keycode: c.guint, state: c.GdkModifierType, data: ?*anyopaque) callconv(.c) c.gboolean {
+    pub fn onKey(keys: *c.GtkEventControllerKey, keyval: c.guint, keycode: c.guint, state: c.GdkModifierType, data: ?*anyopaque) callconv(.c) c.gboolean {
         const self: *Palette = @ptrCast(@alignCast(data));
         const ctrl = state & c.GDK_CONTROL_MASK != 0;
         if (self.opts.record) return self.recordKey(keys, keyval, keycode, state);
@@ -718,6 +730,7 @@ pub const Palette = struct {
                 self.closeWith(.cancelled);
                 return 1;
             }
+            if (self.opts.signing_in and keyval != c.GDK_KEY_Escape) return 1;
         } else if (self.opts.pick_only and self.copiesLink(keys, keyval, keycode, state)) return 1;
         if (self.opts.folders and (keyval == c.GDK_KEY_Right or keyval == c.GDK_KEY_Tab)) return self.enterFolder(keyval == c.GDK_KEY_Right);
         switch (keyval) {
@@ -784,8 +797,7 @@ pub const Palette = struct {
         return 1;
     }
 
-    fn onLeave(_: *c.GtkEventControllerFocus, data: ?*anyopaque) callconv(.c) void {
-        const self: *Palette = @ptrCast(@alignCast(data));
+    fn onLeave(self: *Palette) void {
         if (!self.opts.sticky and !self.holdsFocus()) self.close();
     }
 

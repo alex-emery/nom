@@ -2,7 +2,6 @@
 const std = @import("std");
 const g = @import("gobject.zig");
 const c = g.c;
-const log = @import("../log.zig");
 const rex = @import("../rex/host.zig");
 const sound = @import("sound.zig");
 const rex_audio = @import("../rex/audio.zig");
@@ -46,10 +45,7 @@ pub const Pipeline = struct {
     }
 
     pub fn make(flavor: rex_audio.Flavor, devices: Devices, out: ?rex_audio.Pcm, wake: rex.Wake) ?*Pipeline {
-        const device = (if (flavor == .microphone) devices.source else devices.sink) orelse {
-            log.line(.nom, "audio-no-device", "flavor={t}", .{flavor});
-            return null;
-        };
+        const device = (if (flavor == .microphone) devices.source else devices.sink) orelse return null;
         const f = flavor.format();
         const caps = "audio/x-raw,format=S16LE,rate={d},channels={d},layout=interleaved";
         const description = switch (flavor) {

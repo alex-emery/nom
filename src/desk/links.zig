@@ -11,18 +11,14 @@ const Item = @import("palette.zig").Item;
 const scan = @import("../term/links.zig");
 
 pub const Decision = enum {
-    /// Web and mail links, and links to apps nom may open.
     open,
-    /// A link that launches another app, under Ask First.
     ask,
     /// A link to another computer's own address: transfer's forward, then
     /// open, or its refusal of a port rex would refuse.
     forward,
     /// A file link from another computer: transfer's download, then open.
     download,
-    /// A file link from a terminal on this computer.
     refuse_file,
-    /// A link that launches another app, under Never.
     refuse_apps,
 };
 
@@ -128,7 +124,6 @@ pub fn onThisComputer(block_host_id: []const u8, unix_host_ids: []const []const 
     return false;
 }
 
-/// The URI the system opens: a bare www. address is a web one.
 pub fn uri(a: std.mem.Allocator, url: []const u8) error{OutOfMemory}![:0]u8 {
     if (std.ascii.startsWithIgnoreCase(url, "www.")) return std.fmt.allocPrintSentinel(a, "https://{s}", .{url}, 0);
     return a.dupeSentinel(u8, url, 0);

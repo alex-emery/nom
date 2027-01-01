@@ -18,7 +18,9 @@ const shortcuts = @import("../desk/shortcuts.zig");
 const os = @import("../os.zig");
 const store_mod = @import("../desk/store.zig");
 const popover_test = @import("popover_test.zig");
+const FocusedFrame = @import("pane_display_test.zig").FocusedFrame;
 const wideEnough = @import("connection_display_test.zig").wideEnough;
+const holdsKeyboard = @import("connection_display_test.zig").holdsKeyboard;
 const fileHas = @import("settings_display_test.zig").fileHas;
 const transfers = @import("../desk/transfers.zig");
 const Window = @import("window.zig").Window;
@@ -415,7 +417,7 @@ fn openKeys(config: []const u8) !*test_rig.Rig {
     return rig;
 }
 
-test "rex's keymap holds the chords: a held Ctrl+Shift+/ toggles the sidebar once; a held Ctrl+D closes its tab, or ends its session with the last one, and never types in the next pane shown, nor does a held Return or Escape from the sidebar's filter or a held Escape from Find, each of which gives the pane the keyboard; the sidebar hidden, or the toolbar put above, from its filter or a row gives the pane the keyboard too, but leaves it in an open menu until that closes; what is typed after New Tab, a split, New Floating Pane, Undo Close or New Session waits for rex's answer and goes once, in order and with a paste in its turn, to the pane it names, whatever another client, the sidebar or an open box does meanwhile, a key's release goes where its press went, a pane clicked or focused meanwhile has the keys typed after that, what was typed is lost to a second such act or a refusal, while the pane on screen has the keyboard, and after ten seconds without an answer a key goes to the pane on screen, what was typed before it still going to the new pane, and a clipboard that doesn't answer holds nothing longer; Ctrl+Alt+arrows focus the neighbour of a split pane, Ctrl+Shift+Alt+arrows swap the pane with it and Ctrl+Alt+Enter floats it; F11 toggles full screen, in the sidebar's filter too; an init.lua Ctrl+Shift+D runs; a forwarded key runs nothing beneath it; Send Key's Ctrl+C reaches the program; a typed letter reaches it as a key; a sequence waits with its hint pill, unless hints are off, its unmatched end reaches the program with the prefix and so do that key's repeats, Show Keys lists the next keys and Escape cancels; an exclusive mode shows its pill, swallows a chord, lets the filter take its typing and Escape leaves it; another client's Enter Mode naming no mode is refused; Ctrl+Shift+Alt+S puts the toolbar above, where Ctrl+Shift+/ does nothing and another client's Toggle Sidebar is refused; a key whose Lua function fails and an action that fails, run from the palette, show Action failed" {
+test "rex's keymap holds the chords: a held Ctrl+Shift+/ toggles the sidebar once; a held Ctrl+D closes its tab, or ends its session with the last one, and never types in the next pane shown, nor does a held Return or Escape from the sidebar's filter or a held Escape from Find, each of which gives the pane the keyboard; the sidebar hidden, or the toolbar put above, from its filter or a row gives the pane the keyboard too, but leaves it in an open menu until that closes; what is typed after New Tab, a split, New Floating Pane, Undo Close or New Session waits for rex's answer and goes once, in order and with a paste in its turn, to the pane it names, whatever another client, the sidebar or an open box does meanwhile, a key's release goes where its press went, a pane clicked or focused meanwhile has the keys typed after that, what was typed is lost to a second such act or a refusal, while the pane on screen has the keyboard, and after ten seconds without an answer a key goes to the pane on screen, what was typed before it still going to the new pane, and a clipboard that doesn't answer holds nothing longer; Ctrl+Alt+arrows focus the neighbour of a split pane, Ctrl+Shift+Alt+arrows swap the pane with it, Ctrl+Alt+Enter floats it and Alt+Z zooms it, and the keymap rex answers shows Focus Pane Left on Alt+H; F11 toggles full screen, in the sidebar's filter too; an init.lua Ctrl+Shift+D runs; a forwarded key runs nothing beneath it; Send Key's Ctrl+C and a pressed Alt+B reach the program; a typed letter reaches it as a key; a sequence waits with its hint pill, unless hints are off, its unmatched end reaches the program with the prefix and so do that key's repeats, Show Keys lists the next keys and Escape cancels; an exclusive mode shows its pill, swallows a chord, lets the filter take its typing and Escape leaves it; another client's Enter Mode naming no mode is refused; Ctrl+Shift+Alt+S puts the toolbar above, where Ctrl+Shift+/ does nothing and another client's Toggle Sidebar is refused; a key whose Lua function fails and an action that fails, run from the palette, show Action failed" {
     const rig = try openKeys("");
     defer rig.close();
     const keyboard = rig.keyboard();
@@ -425,8 +427,6 @@ test "rex's keymap holds the chords: a held Ctrl+Shift+/ toggles the sidebar onc
     watch.start(win);
     defer watch.stop();
 
-    // The default layer's Ctrl+Shift+/, held until the key repeats twice:
-    // the sidebar toggles once, and the repeats toggle nothing.
     try keyboard.hold("ctrl+shift+/");
     watch.hear(test_keyboard.code("/") + 8, 3) catch |err| {
         keyboard.lift("ctrl+shift+/") catch {};
@@ -499,6 +499,7 @@ test "rex's keymap holds the chords: a held Ctrl+Shift+/ toggles the sidebar onc
     var shown: [32]u8 = undefined;
     try testing.expectEqualStrings("F11", win.keymap.chordOf("client.window.fullscreen.toggle", &shown));
     try testing.expectEqualStrings("Ctrl+Alt+Return", win.keymap.chordOf("pane.float", &shown));
+    try testing.expectEqualStrings("Alt+H", win.keymap.chordOf("pane.focus.left", &shown));
     const pair = try rig.newSession();
     const west = pair.pane.block;
     try watch.press(keyboard, "ctrl+shift+d");
@@ -517,28 +518,10 @@ test "rex's keymap holds the chords: a held Ctrl+Shift+/ toggles the sidebar onc
     since = rig.store.now();
     try watch.press(keyboard, "ctrl+alt+enter");
     try testing.expectEqual(@as(usize, 1), rig.sent("session.float_block", since));
+    since = rig.store.now();
+    try watch.press(keyboard, "alt+z");
+    try testing.expectEqual(@as(usize, 1), rig.sent("session.zoom_block", since));
 
-    // init.lua forwards Ctrl+Shift+/ above the default layer's toggle, and
-    // binds Ctrl+Shift+D, GTK's inspector chord, to the toggle.
-    std.heap.c_allocator.free(host.keymap_text);
-    host.keymap_text = try std.heap.c_allocator.dupe(u8,
-        \\{"bindings":[{"keys":["ctrl+shift+/"],"action":"client.key.forward","source":"init.lua:1"},
-        \\{"keys":["ctrl+shift+/"],"action":"client.sidebar.toggle","source":"nom-defaults"},
-        \\{"keys":["ctrl+shift+d"],"action":"client.sidebar.toggle","source":"init.lua:2"}]}
-    );
-    host.keymap_gen +%= 1;
-    win.refresh();
-    watch.toggles = 0;
-    try watch.press(keyboard, "ctrl+shift+d");
-    try testing.expectEqual(@as(u32, 1), watch.toggles);
-    // A second Ctrl+Shift+D, pressed after the forwarded Ctrl+Shift+/, is
-    // heard after it: by then the forwarded press has toggled nothing.
-    try keyboard.press("ctrl+shift+/");
-    try watch.press(keyboard, "ctrl+shift+d");
-    try testing.expectEqual(@as(u32, 2), watch.toggles);
-
-    // Send Key with Ctrl+C reaches the program as the key typed: a raw
-    // reader gets ETX.
     const term = try rig.newSession();
     host.typed = null;
     win.run(.{ .action = .send_key, .key = "left", .remote = true });
@@ -548,8 +531,26 @@ test "rex's keymap holds the chords: a held Ctrl+Shift+/ toggles the sidebar onc
     win.run(.{ .action = .send_key, .key = "ctrl+c" });
     try testing.expect(host.typed.?.block.eql(term.pane.block));
     try test_rig.waitScreen(term, "got b'\\x03'");
+    try keyboard.press("alt+b");
+    try test_rig.waitScreen(term, "got b'\\x1bb'");
     rig.write(term, "q");
     try test_rig.waitScreen(term, "probe done");
+
+    // init.lua forwards Ctrl+Shift+/ above the default layer's toggle, and
+    // binds Ctrl+Shift+D, GTK's inspector chord, to the toggle.
+    try test_rig.bindKeys(win, host,
+        \\{"bindings":[{"keys":["ctrl+shift+/"],"action":"client.key.forward","source":"init.lua:1"},
+        \\{"keys":["ctrl+shift+/"],"action":"client.sidebar.toggle","source":"nom-defaults"},
+        \\{"keys":["ctrl+shift+d"],"action":"client.sidebar.toggle","source":"init.lua:2"}]}
+    );
+    watch.toggles = 0;
+    try watch.press(keyboard, "ctrl+shift+d");
+    try testing.expectEqual(@as(u32, 1), watch.toggles);
+    // A second Ctrl+Shift+D, pressed after the forwarded Ctrl+Shift+/, is
+    // heard after it: by then the forwarded press has toggled nothing.
+    try keyboard.press("ctrl+shift+/");
+    try watch.press(keyboard, "ctrl+shift+d");
+    try testing.expectEqual(@as(u32, 2), watch.toggles);
 
     // A typed letter, which GTK's input method commits, goes as the key
     // that typed it: under the kitty keyboard protocol's report-all flag
@@ -561,16 +562,13 @@ test "rex's keymap holds the chords: a held Ctrl+Shift+/ toggles the sidebar onc
     rig.write(term, "q");
     try test_rig.waitScreen(term, "probe done");
 
-    std.heap.c_allocator.free(host.keymap_text);
-    host.keymap_text = try std.heap.c_allocator.dupe(u8,
+    try test_rig.bindKeys(win, host,
         \\{"bindings":[{"keys":["ctrl+b","/"],"action":"client.sidebar.toggle","source":"init.lua:1"},
         \\{"keys":["ctrl+shift+m"],"action":"client.mode.enter","args":{"name":"nomtest"},"source":"init.lua:2"},
         \\{"keys":["q"],"action":"client.mode.exit","mode":"nomtest","source":"init.lua:3"},
         \\{"keys":["ctrl+shift+/"],"action":"client.sidebar.toggle","source":"nom-defaults"}],
         \\"modes":[{"name":"nomtest","exclusive":true}]}
     );
-    host.keymap_gen +%= 1;
-    win.refresh();
     const frame = win.tabs.frames.get(term.pane.block).?;
     watch.toggles = 0;
 
@@ -597,15 +595,12 @@ test "rex's keymap holds the chords: a held Ctrl+Shift+/ toggles the sidebar onc
     try testing.expectEqual(@as(u32, 2), watch.toggles);
     win.cfg.config.keyboard.sequence_hints = true;
 
-    // Ctrl+B, Escape, /: Escape cancels, and / is the program's.
     try watch.press(keyboard, "ctrl+b");
     try watch.press(keyboard, "escape");
     try expectPill(frame, &.{});
     try watch.press(keyboard, "/");
     try testing.expectEqual(@as(u32, 2), watch.toggles);
 
-    // Ctrl+B, then Ctrl+Shift+/ held: it ends the sequence and goes to the
-    // program, and so do its repeats; none runs the chord's own toggle.
     try watch.press(keyboard, "ctrl+b");
     try keyboard.hold("ctrl+shift+/");
     watch.hear(test_keyboard.code("/") + 8, 3) catch |err| {
@@ -630,15 +625,11 @@ test "rex's keymap holds the chords: a held Ctrl+Shift+/ toggles the sidebar onc
     try watch.press(keyboard, "escape");
     try expectPill(frame, &.{});
 
-    // An exclusive mode: its pill names it with its keys; Ctrl+Shift+/,
-    // which it doesn't bind, does nothing.
     try watch.press(keyboard, "ctrl+shift+m");
     try expectPill(frame, &.{ "nomtest", "Q", "esc", "Exit Mode" });
     try watch.press(keyboard, "ctrl+shift+/");
     try testing.expectEqual(@as(u32, 2), watch.toggles);
 
-    // In the sidebar's filter, the mode's own q is typed, not run. Focus
-    // Tab Filter shows the sidebar when it is hidden.
     win.run(.{ .action = .filter_focus });
     try watch.press(keyboard, "q");
     try testing.expectEqualStrings("q", g.editableText(win.sidebar.filter));
@@ -858,7 +849,7 @@ test "with a second rex up, an init.lua action still runs and its rex.server cal
     try askToPerform(host, "{\"call_id\":\"f\",\"action\":\"pane.focus\",\"args\":{\"direction\":\"right\"}}");
     try askToPerform(host, "{\"call_id\":\"c\",\"action\":\"pane.close\"}");
     win.pump();
-    try test_pointer.spinUntil(PaneGone{ .win = win, .block = server }, PaneGone.reached);
+    try test_pointer.spinUntil(FocusedFrame{ .win = win, .block = server }, FocusedFrame.gone);
     try testing.expect(win.tabs.frames.get(editor) != null);
 
     try rig.showDrawn(h2, try rig.sessionOn(h2, "two-scripts"));
@@ -922,14 +913,6 @@ fn inCopyMode(term: *TerminalWidget) bool {
     return term.copyView() != null;
 }
 
-const PaneGone = struct {
-    win: *Window,
-    block: api.BlockId,
-    fn reached(s: @This()) bool {
-        return s.win.tabs.frames.get(s.block) == null;
-    }
-};
-
 const ask_a_branch =
     \\rex.action{ name = "nomask", title = "Ask a branch", run = function(ctx)
     \\  local r, err = rex.ui.input{ title = "Branch name", value = "feature/" }
@@ -938,7 +921,7 @@ const ask_a_branch =
     \\
 ;
 
-test "Rename Tab offers Restore Default Title on a named tab and Rename to once the text differs, takes the rest of the name after another window took the focus and gave it back and another client splits the pane, closes at a click on a pane's notification, which gets what's typed next, closes at a press on a pane's header or another tab's row, which acts, and not at one inside it, and closes when another client closes its tab, the rest of the name reaching no pane; the palette lists tabs, sessions and commands under their headings, and Ctrl+J and Ctrl+K move only while Vim motions are on, off from launch; a switch typed there flips and is saved and its row's word with it, a choice's list opens on the one held and a number out of range is refused in the box; an input prompt's chip is its title, a typed x joins its value, as does a y typed after presses that fold and unfold the session and another client's close of the focused pane, a press on another pane's header or the tab's row gives the pane the keyboard and leaves the prompt open, and it stops showing at its timeout, after which a prompt nobody typed in lets the next one show and one typed in doesn't; the palette runs the action it lists after init.lua puts another before it; over the person's box it is told the app is busy, under one it is cancelled, the file browser's Rename asks in the palette from a sequence and in its own line from a key bound to its block type, and asks nobody from a tab not shown, and an action picked from the palette shows its own; Change Session lists each host's sessions under its heading, whose New Session makes one there, ticks and highlights the shown session and offers New Session for a query naming none" {
+test "Rename Tab offers Restore Default Title on a named tab and Rename to once the text differs, takes the rest of the name after another window took the focus and gave it back and another client splits the pane, closes at a click on a pane's notification, which gets what's typed next, closes at a press on a pane's header or another tab's row, which acts, and not at one inside it, and closes when another client closes its tab, what is typed next reaching the shown pane; the palette lists tabs, sessions and commands under their headings, and Ctrl+J and Ctrl+K move only while Vim motions are on, off from launch; a switch typed there flips and is saved and its row's word with it, a choice's list opens on the one held and a number out of range is refused in the box; an input prompt's chip is its title, a typed x joins its value, as does a y typed after presses that fold and unfold the session and another client's close of the focused pane, a press on another pane's header or the tab's row gives the pane the keyboard and leaves the prompt open, and it stops showing at its timeout, typed in or not, after which what is typed next reaches the pane and the next prompt shows, a key held in it types nothing, and a menu or a dialog opened over it keeps the keyboard; the palette runs the action it lists after init.lua puts another before it; over the person's box it is told the app is busy, under one it is cancelled, the file browser's Rename asks in the palette from a sequence and in its own line from a key bound to its block type, and asks nobody from a tab not shown, and an action picked from the palette shows its own; Change Session lists each host's sessions under its heading, whose New Session makes one there, ticks and highlights the shown session and offers New Session for a query naming none" {
     const rig = try openKeys("[keyboard]\nvim-motions = false\n");
     defer rig.close();
     const keyboard = rig.keyboard();
@@ -1217,16 +1200,8 @@ test "Rename Tab offers Restore Default Title on a named tab and Rename to once 
     try testing.expect(!win.palette.open);
     try test_pointer.spinUntil(shown_tab, ShownTab.isFirst);
     try rig.until(.{ .pane_drawn = .{ .rig = rig, .session = s, .block = split.block, .fit = false } });
-    try keyboard.typeText("xj");
-    try keyboard.press("return");
-    try test_pointer.spinUntil(win, test_rig.typingRested);
-    try test_rig.expectKeyboardNowhere(win);
-    try watch.press(keyboard, "ctrl+shift+p");
-    try watch.press(keyboard, "escape");
     try keyboard.typeText("vw");
-    const kept = rig.findPane(s, split.block, false).?;
-    try rig.until(.{ .drawn_has = .{ .term = kept, .needle = "vw" } });
-    try testing.expect(!test_rig.drawnHas(kept, "xj"));
+    try rig.until(.{ .drawn_has = .{ .term = rig.findPane(s, split.block, false).?, .needle = "vw" } });
 
     // An init.lua action's input prompt: the title as the chip, the value
     // with the caret at its end, so a typed x adds to it, and Return answers
@@ -1302,20 +1277,55 @@ test "Rename Tab offers Restore Default Title on a named tab and Rename to once 
     win.promptTick();
     try testing.expect(win.prompt == null and !win.palette.open);
     _ = host.callWith("client.reply", .{ .call_id = call_id, .result = .{ .cancelled = true } }, .none);
-    try test_rig.expectKeyboardNowhere(win);
+    const asked_over = rig.findPane(s, win.tabs.focused, false).?;
+    try keyboard.typeText("ur");
+    try rig.until(.{ .drawn_has = .{ .term = asked_over, .needle = "ur" } });
     try rig.raisePrompt();
     try testing.expect(win.prompt != null);
     try keyboard.typeText("x");
     try rig.until(.{ .typed = .{ .win = win, .text = "x" } });
+    const held_from = rig.store.now();
+    try keyboard.hold("m");
+    errdefer keyboard.lift("m") catch {};
+    try watch.hear(test_keyboard.code("m") + 8, 3);
     test_rig.clock_ms += win.prompt.?.p.timeout_ms;
     win.promptTick();
-    try testing.expect(win.prompt == null and !win.palette.open);
-    try rig.raisePrompt();
     try testing.expect(win.prompt == null);
-    try keyboard.typeText("j");
-    try keyboard.press("return");
-    try test_pointer.spinUntil(win, test_rig.typingRested);
-    try test_rig.expectKeyboardNowhere(win);
+    try testing.expect(!win.palette.open);
+    try watch.hear(test_keyboard.code("m") + 8, 3);
+    try testing.expectEqual(@as(usize, 0), rig.sent("client.key", held_from));
+    try keyboard.lift("m");
+    try keyboard.typeText("jk");
+    try rig.until(.{ .drawn_has = .{ .term = asked_over, .needle = "urjk" } });
+    for ([_]enum { menu, dialog }{ .menu, .dialog }, [_][]const u8{ "urjkfg", "urjkfghb" }) |over, line| {
+        errdefer std.debug.print("a {t} over the prompt\n", .{over});
+        try rig.raisePrompt();
+        try testing.expect(win.prompt != null);
+        const box: *c.GtkWidget = switch (over) {
+            .menu => menu: {
+                try pointer.rightClick(win.sidebar.cells.get(popover_test.tabKey(tab_id)).?.row);
+                try rig.until(.{ .popover = .{ .win = win, .kind = .menu, .open = true } });
+                break :menu win.popovers.menu;
+            },
+            .dialog => dialog: {
+                win.askServer(win.window, false);
+                try test_rig.framesPainted(win.window);
+                break :dialog @ptrCast(@alignCast(c.adw_application_window_get_visible_dialog(@ptrCast(win.window)).?));
+            },
+        };
+        try testing.expect(holdsKeyboard(win, box));
+        test_rig.clock_ms += win.prompt.?.p.timeout_ms;
+        win.promptTick();
+        try testing.expect(win.prompt == null);
+        try testing.expect(holdsKeyboard(win, box));
+        switch (over) {
+            .menu => win.popovers.close(.menu),
+            .dialog => _ = c.adw_dialog_close(@ptrCast(@alignCast(box))),
+        }
+        try test_rig.framesPainted(win.window);
+        try keyboard.typeText(line[line.len - 2 ..]);
+        try rig.until(.{ .drawn_has = .{ .term = asked_over, .needle = line } });
+    }
 
     // Change Session ticks the shown session at its row's end,
     // and a query naming no session offers New Session “‹query›”, whose

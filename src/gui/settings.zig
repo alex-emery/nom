@@ -41,10 +41,8 @@ fn z(comptime s: []const u8) [*:0]const u8 {
 }
 
 pub fn caption(text: [*:0]const u8) *c.GtkWidget {
-    const note = c.gtk_label_new(text).?;
-    c.gtk_label_set_xalign(@ptrCast(note), 0);
+    const note = g.label(std.mem.span(text), "dim-label", 0);
     c.gtk_label_set_wrap(@ptrCast(note), 1);
-    c.gtk_widget_add_css_class(note, "dim-label");
     c.gtk_widget_add_css_class(note, "caption");
     return note;
 }
@@ -116,10 +114,8 @@ pub fn entryRow(title: [*:0]const u8, text: []const u8) *c.GtkWidget {
 }
 
 pub fn problemLabel(wraps: bool) *c.GtkWidget {
-    const problem = c.gtk_label_new("").?;
-    c.gtk_widget_add_css_class(problem, "error");
+    const problem = g.label("", "error", 0);
     c.gtk_label_set_wrap(@ptrCast(problem), @intFromBool(wraps));
-    c.gtk_label_set_xalign(@ptrCast(problem), 0);
     c.gtk_widget_set_visible(problem, 0);
     return problem;
 }
@@ -219,7 +215,7 @@ pub const Settings = struct {
             .search = c.gtk_search_entry_new().?,
             .sidebar = c.gtk_list_box_new().?,
             .stack = c.gtk_stack_new().?,
-            .results = c.gtk_list_box_new().?,
+            .results = boxedList(&.{}),
             .folder_lookup = c.g_cancellable_new().?,
         };
         c.gtk_window_set_title(@ptrCast(window), "Settings");
@@ -234,7 +230,7 @@ pub const Settings = struct {
         self.refresh();
         self.follow();
         self.tick = c.g_timeout_add_seconds(5, &ticked, self);
-        g.connect(window, "destroy", &destroyed, self);
+        g.connect(window, "destroy", g.bind(Settings, Settings.destroyed), self);
         c.gtk_window_present(@ptrCast(window));
         return self;
     }
@@ -253,8 +249,7 @@ pub const Settings = struct {
         return 1;
     }
 
-    fn destroyed(_: *c.GtkWidget, data: ?*anyopaque) callconv(.c) void {
-        const self: *Settings = @ptrCast(@alignCast(data));
+    fn destroyed(self: *Settings) void {
         self.win.settings = null;
         if (self.tick != 0) _ = c.g_source_remove(self.tick);
         c.g_cancellable_cancel(self.folder_lookup);
@@ -268,9 +263,9 @@ pub const Settings = struct {
         c.gtk_widget_set_margin_start(self.search, 8);
         c.gtk_widget_set_margin_end(self.search, 8);
         c.gtk_widget_set_margin_bottom(self.search, 6);
-        g.connect(self.search, "search-changed", &searched, self);
+        g.connect(self.search, "search-changed", g.bind(Settings, Settings.searched), self);
         g.connect(self.search, "stop-search", &stopSearch, null);
-        g.connect(self.search, "activate", &searchActivated, self);
+        g.connect(self.search, "activate", g.bind(Settings, Settings.searchActivated), self);
         c.gtk_widget_add_css_class(self.sidebar, "navigation-sidebar");
         g.connect(self.sidebar, "row-selected", &pageSelected, self);
 
@@ -299,7 +294,6 @@ pub const Settings = struct {
         c.gtk_list_box_select_row(listBox(self.sidebar), c.gtk_list_box_get_row_at_index(listBox(self.sidebar), 0));
     }
 
-    /// A page of its rows, grouped as the catalogue orders them.
     fn addPage(self: *Settings, comptime page: settings.Page) void {
         @setEvalBranchQuota(100_000);
         const prefs = c.adw_preferences_page_new().?;
@@ -320,7 +314,7 @@ pub const Settings = struct {
                 c.gtk_widget_set_margin_top(problem, 6);
                 c.adw_preferences_group_add(@ptrCast(group.?), problem);
                 self.parts[i][0] = problem;
-                g.connect(widget, "changed", &Bind(i).retyped, self);
+                g.connect(widget, "changed", g.bind(Settings, Bind(i).retyped), self);
             }
             if (comptime std.mem.eql(u8, row.key, "ssh.agent_socket")) if (self.hosts_page) |p| c.adw_preferences_group_add(@ptrCast(group.?), p.note);
         };
@@ -336,8 +330,6 @@ pub const Settings = struct {
     }
 
     fn addResults(self: *Settings) void {
-        c.gtk_list_box_set_selection_mode(listBox(self.results), c.GTK_SELECTION_NONE);
-        c.gtk_widget_add_css_class(self.results, "boxed-list");
         g.connect(self.results, "row-activated", &resultChosen, self);
         const clamp = c.adw_clamp_new().?;
         c.adw_clamp_set_child(@ptrCast(clamp), self.results);
@@ -372,8 +364,7 @@ pub const Settings = struct {
     /// Typing in Search Settings lists the rows it finds, each as its title
     /// over "Page › Group"; none says No Results; an empty field shows the
     /// page that was showing.
-    fn searched(_: *c.GtkSearchEntry, data: ?*anyopaque) callconv(.c) void {
-        const self: *Settings = @ptrCast(@alignCast(data));
+    fn searched(self: *Settings) void {
         const text = g.editableText(self.search);
         if (text.len == 0) return self.showPage(self.shown);
         c.gtk_list_box_remove_all(listBox(self.results));
@@ -398,8 +389,7 @@ pub const Settings = struct {
         c.gtk_stack_set_visible_child_name(stackOf(self.stack), if (list.len == 0) "none" else "results");
     }
 
-    fn searchActivated(_: *c.GtkSearchEntry, data: ?*anyopaque) callconv(.c) void {
-        const self: *Settings = @ptrCast(@alignCast(data));
+    fn searchActivated(self: *Settings) void {
         if (c.gtk_widget_get_mapped(self.results) == 0) return;
         const first = c.gtk_list_box_get_row_at_index(listBox(self.results), 0) orelse return;
         _ = c.gtk_widget_grab_focus(@ptrCast(first));
@@ -468,7 +458,7 @@ pub const Settings = struct {
                 inline for (row.labels) |label| c.gtk_string_list_append(model, z(label));
                 c.adw_combo_row_set_model(@ptrCast(w), @ptrCast(model));
                 g.connect(w, "notify::selected", &B.chosen, self);
-                g.connect(c.gtk_widget_get_template_child(w, c.adw_combo_row_get_type(), "popover"), "map", &openOnTicked, w);
+                g.connect(c.gtk_widget_get_template_child(w, c.adw_combo_row_get_type(), "popover"), "map", g.bind(c.GtkWidget, openOnTicked), w);
                 return w;
             },
             .count => {
@@ -551,7 +541,7 @@ pub const Settings = struct {
                     titled(w, row);
                     const import = button("Import");
                     c.adw_action_row_add_suffix(@ptrCast(w), import);
-                    g.connect(import, "clicked", &B.import, self);
+                    g.connect(import, "clicked", g.bind(Settings, B.import), self);
                     return w;
                 },
                 .remote_hosts => {
@@ -607,8 +597,7 @@ pub const Settings = struct {
         c.gtk_accessible_update_property(@ptrCast(@alignCast(c.gtk_widget_get_template_child(w, kind, "text"))), c.GTK_ACCESSIBLE_PROPERTY_LABEL, title, @as(c_int, -1));
     }
 
-    fn openOnTicked(_: *c.GtkWidget, data: ?*anyopaque) callconv(.c) void {
-        const row: *c.GtkWidget = @ptrCast(@alignCast(data));
+    fn openOnTicked(row: *c.GtkWidget) void {
         const list = c.gtk_widget_get_template_child(row, c.adw_combo_row_get_type(), "list");
         c.gtk_list_view_scroll_to(@ptrCast(@alignCast(list)), c.adw_combo_row_get_selected(@ptrCast(row)), c.GTK_LIST_SCROLL_FOCUS, null);
     }
@@ -778,8 +767,7 @@ pub const Settings = struct {
                 c.gtk_widget_set_visible(s.parts[i][0].?, 1);
             }
 
-            fn retyped(_: *c.GObject, data: ?*anyopaque) callconv(.c) void {
-                const s: *Settings = @ptrCast(@alignCast(data));
+            fn retyped(s: *Settings) void {
                 c.gtk_widget_remove_css_class(s.widgets[i].?, "error");
                 c.gtk_widget_set_visible(s.parts[i][0].?, 0);
             }
@@ -799,8 +787,7 @@ pub const Settings = struct {
                 s.win.commit(row.key, list);
             }
 
-            fn import(_: *c.GtkButton, data: ?*anyopaque) callconv(.c) void {
-                const s: *Settings = @ptrCast(@alignCast(data));
+            fn import(s: *Settings) void {
                 s.win.run(.{ .action = .theme_import });
             }
 

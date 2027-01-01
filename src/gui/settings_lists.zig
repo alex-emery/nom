@@ -32,13 +32,12 @@ pub const Fallbacks = struct {
         const add = settings_ui.button("Add\u{2026}");
         c.adw_expander_row_add_suffix(@ptrCast(row), add);
         self.* = .{ .win = win, .row = row, .add = add, .cancel = c.g_cancellable_new().? };
-        g.connect(add, "clicked", &addPressed, self);
-        g.connect(row, "destroy", &destroyed, self);
+        g.connect(add, "clicked", g.bind(Fallbacks, Fallbacks.addPressed), self);
+        g.connect(row, "destroy", g.bind(Fallbacks, Fallbacks.destroyed), self);
         return self;
     }
 
-    fn destroyed(_: *c.GtkWidget, data: ?*anyopaque) callconv(.c) void {
-        const self: *Fallbacks = @ptrCast(@alignCast(data));
+    fn destroyed(self: *Fallbacks) void {
         c.g_cancellable_cancel(self.cancel);
         g.unref(self.cancel);
         self.shown.deinit(self.win.alloc);
@@ -96,8 +95,7 @@ pub const Fallbacks = struct {
         self.dropAt(at + 1);
     }
 
-    fn addPressed(_: *c.GtkButton, data: ?*anyopaque) callconv(.c) void {
-        const self: *Fallbacks = @ptrCast(@alignCast(data));
+    fn addPressed(self: *Fallbacks) void {
         const dialog = c.gtk_font_dialog_new().?;
         defer g.unref(dialog);
         c.gtk_font_dialog_set_title(dialog, "Add Fallback Font");
@@ -118,7 +116,6 @@ pub const Trusted = struct {
     win: *Window,
     box: *c.GtkWidget,
     list: *c.GtkWidget,
-    removes: std.ArrayList(*c.GtkWidget) = .empty,
     names: std.ArrayList([:0]u8) = .empty,
     print: u64 = 0,
 
@@ -129,14 +126,12 @@ pub const Trusted = struct {
         const box = settings_ui.section("Trusted links", "Choosing Always Open on a link\u{2019}s notice adds the link\u{2019}s scheme and the app that opens it here. Links with that scheme open without asking until you remove them.", &.{list});
         c.gtk_box_append(@ptrCast(box), settings_ui.caption("These apply only while Links that open apps is set to Ask First."));
         self.* = .{ .win = win, .box = box, .list = list };
-        g.connect(box, "destroy", &destroyed, self);
+        g.connect(box, "destroy", g.bind(Trusted, Trusted.destroyed), self);
         return self;
     }
 
-    fn destroyed(_: *c.GtkWidget, data: ?*anyopaque) callconv(.c) void {
-        const self: *Trusted = @ptrCast(@alignCast(data));
+    fn destroyed(self: *Trusted) void {
         self.forget();
-        self.removes.deinit(self.win.alloc);
         self.names.deinit(self.win.alloc);
         self.win.alloc.destroy(self);
     }
@@ -144,13 +139,12 @@ pub const Trusted = struct {
     fn forget(self: *Trusted) void {
         for (self.names.items) |name| self.win.alloc.free(name);
         self.names.clearRetainingCapacity();
-        self.removes.clearRetainingCapacity();
     }
 
     pub fn follow(self: *Trusted) void {
         const held = self.win.choices.trusted.items;
         const print = g.fingerprint(.{held});
-        if (print == self.print and self.removes.items.len == held.len) return;
+        if (print == self.print and self.names.items.len == held.len) return;
         self.print = print;
         c.gtk_list_box_remove_all(@ptrCast(self.list));
         self.forget();
@@ -165,7 +159,6 @@ pub const Trusted = struct {
             c.adw_action_row_add_suffix(@ptrCast(row), remove);
             const name = self.win.alloc.dupeSentinel(u8, t.scheme, 0) catch return;
             self.names.append(self.win.alloc, name) catch return self.win.alloc.free(name);
-            self.removes.append(self.win.alloc, remove) catch return;
             g.connect(remove, "clicked", &removePressed, self);
             c.gtk_list_box_append(@ptrCast(self.list), row);
         }

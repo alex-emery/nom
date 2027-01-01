@@ -141,6 +141,9 @@ pub const Viewport = struct {
     alt_scroll: bool = true,
     selection: ?SelectionRange = null,
     buffer_cells: []Cell = &.{},
+    wraps: []bool = &.{},
+    wrapped_above: ?[:0]const u8 = null,
+    wrapped_below: ?[:0]const u8 = null,
     hyperlinks: []HyperlinkSpan = &.{},
     hyperlink_count: usize = 0,
     /// The program's exit code once it has exited, -1 when rex gave none.
@@ -156,8 +159,13 @@ pub const Viewport = struct {
     pub fn init(a: std.mem.Allocator, metadata: Viewport) !Viewport {
         var result = metadata;
         errdefer result.deinit();
-        try result.ensureStorage(a, @as(usize, metadata.rows) * metadata.cols);
+        const cell_count = @as(usize, metadata.rows) * metadata.cols;
+        if (cell_count > max_view_cells) return error.InvalidViewport;
+        result.allocator = a;
+        result.buffer_cells = try a.alloc(Cell, cell_count);
         @memset(result.buffer_cells, .{ .bytes = .{' '} ++ @as([longest_emoji_bytes - 1]u8, @splat(0)) });
+        result.wraps = try a.alloc(bool, metadata.rows);
+        @memset(result.wraps, false);
         return result;
     }
     pub fn deinit(self: *Viewport) void {
@@ -166,20 +174,20 @@ pub const Viewport = struct {
         }
         self.buffer_cells = &.{};
         if (self.allocator) |a| {
+            a.free(self.wraps);
+            if (self.wrapped_above) |text| a.free(text);
+            if (self.wrapped_below) |text| a.free(text);
             for (self.hyperlinks[0..self.hyperlink_count]) |link| a.free(link.uri);
             a.free(self.hyperlinks);
             a.free(self.images);
         }
+        self.wraps = &.{};
+        self.wrapped_above = null;
+        self.wrapped_below = null;
         self.hyperlinks = &.{};
         self.images = &.{};
         self.hyperlink_count = 0;
         self.allocator = null;
-    }
-    fn ensureStorage(self: *Viewport, a: std.mem.Allocator, cells: usize) !void {
-        if (cells > max_view_cells) return error.InvalidViewport;
-        self.allocator = self.allocator orelse a;
-        const owner = self.allocator.?;
-        if (self.buffer_cells.len < cells) self.buffer_cells = try owner.realloc(self.buffer_cells, cells);
     }
     pub fn ensureHyperlinks(self: *Viewport, a: std.mem.Allocator, count: usize) !void {
         if (count > max_hyperlink_spans) return error.InvalidViewport;

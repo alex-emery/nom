@@ -55,6 +55,8 @@ const ssh_tunnel = @import("../rex/ssh_tunnel.zig");
 const forwards = @import("../desk/forwards.zig");
 const download = @import("../rex/download.zig");
 const transfers = @import("../desk/transfers.zig");
+const desk_uploads = @import("../desk/uploads.zig");
+const UploadsPopover = @import("uploads_popover.zig").UploadsPopover;
 const prefs = @import("../desk/prefs.zig");
 const kept_mod = @import("../desk/kept.zig");
 const save_mod = @import("save.zig");
@@ -228,6 +230,9 @@ const Wait = union(enum) {
 /// move it. `show` is the pane the question's line names.
 const Closing = struct { host: store_mod.HostHandle, session: api.SessionId, subject: close.Subject, window: ?api.WindowId = null, block: ?api.BlockId = null, show: ?api.BlockId = null };
 const Upload = struct { to: Target, serial: u64, owner: store_mod.Owner, job: UploadJob, shown: upload.Progress = .{} };
+const Ended = union(enum) { landed, cancelled, host_gone, failed: desk_toasts.Toast };
+const Carded = struct { at: popover.Anchor, card: card_mod.Card };
+const card_gap = 6;
 const UploadJob = union(enum) {
     asking: []upload.File,
     placing: struct { first: []u8, count: usize },
@@ -508,7 +513,6 @@ pub const Window = struct {
     theme_names: std.ArrayList([]u8) = .empty,
     palette: palette.Palette,
     keymap: keymap.Keymap,
-    keyless: enum { no, typing, rested } = .no,
     queueing: bool = false,
     scripts: std.ArrayList(Script) = .empty,
     scripts_arena: std.heap.ArenaAllocator,
@@ -532,6 +536,8 @@ pub const Window = struct {
     insert_path: ?*InsertPathView = null,
     recents: insert_path.Recents = .{},
     uploads: std.ArrayList(Upload) = .empty,
+    uploaded: desk_uploads.List = .{},
+    uploads_popover: ?UploadsPopover = null,
     audio: audio_mod.Audio = undefined,
     downloads: std.ArrayList(Download) = .empty,
     downloaded: std.ArrayList(Downloaded) = .empty,
@@ -568,6 +574,7 @@ pub const Window = struct {
     hints_open: bool = false,
     pill_shown: PillShown = .{},
     fwd: forward.Forwards,
+    forward_failures: i32 = 0,
     /// This computer's hostname, read once at start: the label rex's CLI,
     /// and so each forward's child, gives its client.
     machine_buf: [std.posix.HOST_NAME_MAX]u8 = undefined,
@@ -685,7 +692,7 @@ pub const Window = struct {
         self.audio.lines.say = .{ .ctx = self, .func = audioSaid };
         desktop_notification.install(app, notificationClicked, self);
         self.palette.init(alloc, &self.cfg.config, &self.style, .{ .ctx = self, .closed = paletteClosed });
-        self.toasts.init(alloc, cfg.config.notifications.position, .{ .ctx = self, .button = toastButton, .now_ms = nowMs, .chord = dismissChord });
+        self.toasts.init(alloc, cfg.config.notifications.position, .{ .ctx = self, .button = toastButton, .keyboard_back = popoverClosed, .now_ms = nowMs, .chord = dismissChord });
         const keyc = c.gtk_event_controller_key_new().?;
         c.gtk_event_controller_set_propagation_phase(keyc, c.GTK_PHASE_CAPTURE);
         g.connect(keyc, "key-pressed", &windowKey, self);
@@ -720,17 +727,16 @@ pub const Window = struct {
         g.connect(c.gtk_settings_get_default(), "notify::gtk-enable-animations", g.bind3(Window, Window.settleLook), self);
         g.connect(c.gtk_settings_get_default(), "notify::gtk-interface-reduced-motion", g.bind3(Window, Window.settleLook), self);
         g.connect(window, "notify::is-active", g.bind3(Window, Window.activeChanged), self);
-        g.connect(window, "notify::focus-widget", g.bind3(Window, Window.keyboardMoved), self);
         g.connect(window, "notify::visible-dialog", g.bind3(Window, Window.dialogChanged), self);
         g.connect(self.popovers.menu, "notify::visible", g.bind3(Window, Window.popoverChanged), self);
         g.connect(self.popovers.ask, "notify::visible", g.bind3(Window, Window.popoverChanged), self);
         g.connect(self.palette.root, "notify::visible", g.bind3(Window, Window.showNumbers), self);
         g.connect(self.palette.root, "notify::visible", g.bind3(Window, Window.paletteShown), self);
-        for ([_]*c.GtkWidget{ self.sidebar.list, self.bar.root }) |listing| {
+        for ([_]*c.GtkWidget{ self.sidebar.list, self.bar.root, self.tabs.overlay }) |watched| {
             const events = c.gtk_event_controller_legacy_new().?;
             c.gtk_event_controller_set_propagation_phase(events, c.GTK_PHASE_CAPTURE);
-            g.connect(events, "event", &sidebarEvent, self);
-            c.gtk_widget_add_controller(listing, events);
+            g.connect(events, "event", &pressOrScrollDismissesCard, self);
+            c.gtk_widget_add_controller(watched, events);
         }
         // The pointer at the window's top shows the title row, under Toolbar
         // Behavior; in the capture phase, so the row under it hears nothing less.
@@ -804,6 +810,13 @@ pub const Window = struct {
 
         const outer = c.gtk_overlay_new().?;
         self.popovers.init(outer, .{ .ctx = self, .func = popoverClosed });
+        for ([_]*c.GtkWidget{ self.popovers.menu, self.popovers.ask }) |box| {
+            const heard = c.gtk_event_controller_key_new().?;
+            c.gtk_event_controller_set_propagation_phase(heard, c.GTK_PHASE_CAPTURE);
+            g.connect(heard, "key-pressed", &popoverKey, self);
+            g.connect(heard, "key-released", &windowKeyUp, self);
+            c.gtk_widget_add_controller(box, heard);
+        }
         c.gtk_overlay_set_child(@ptrCast(outer), row);
         self.corner = self.toggleButton();
         c.gtk_widget_set_halign(self.corner.button, c.GTK_ALIGN_START);
@@ -932,16 +945,16 @@ pub const Window = struct {
         if (self.tabs.host == h.handle) self.clearTab();
         if (self.prompt) |p| if (p.host == h.handle) self.dropPrompt();
         self.toasts.dismiss(.{ .host_unreachable = h.handle });
+        if (self.showsWait(h)) self.palette.close();
         self.toasts.dismiss(.{ .host_waiting = h.handle });
-        if (self.showsWait(h)) self.lapse(.palette);
         self.added.remove(self.alloc, h.listed_id);
         if (self.editing == h.handle) if (self.edit) |d| d.close();
         self.endTrouble(h);
         while (self.asks.of(h.handle)) |held_ask| self.tabs.askClipboard(held_ask.block, false);
         if (self.follow) |f| if (f.host == h.handle) self.endFollow();
         if (h.key) |k| self.fwd.stopHost(self.store.keyText(k));
-        self.dropAll(&self.downloads, h, endDownload);
-        self.dropAll(&self.uploads, h, endUpload);
+        self.dropAll(&self.downloads, h, endDownload, null);
+        self.dropAll(&self.uploads, h, endUpload, .host_gone);
         self.attention.forget(h);
         for (h.views.keys()) |s| self.place.oweNone(s);
         self.throttle.forget(h.key orelse return);
@@ -979,8 +992,8 @@ pub const Window = struct {
             if (self.tabs.host == h.handle) for (self.tabs.terms()) |f| if (f.term) |t| t.pane.send(.{ .retry = .link_up });
         }
         for (self.store.unlisted.items) |k| self.dropKey(k);
-        for (self.store.hosts.items) |h| if (self.added.has(h.listed_id)) self.settleAdded(h);
         self.settleWaits();
+        for (self.store.hosts.items) |h| if (self.added.has(h.listed_id)) self.settleAdded(h);
         self.settleServer();
         if (self.store.ownHost()) |own| if (own.hosts_gen != self.hosts_seen) {
             self.hosts_seen = own.hosts_gen;
@@ -1023,13 +1036,15 @@ pub const Window = struct {
         self.settleReload();
         self.settlePrompt();
         self.settleBoxes();
-        if (self.hover.on()) |key| if (rows.find(self.listed, key) == null) self.dismissCard() else self.hoverTick();
+        if (self.hover.on()) |key| if (key == .row and rows.find(self.listed, key.row) == null) self.dismissCard() else self.hoverTick();
         self.showNumbers();
         self.settleAsks();
         self.showPills();
         self.titleTick();
         self.syncHistory();
         if (self.settings) |open| open.follow();
+        self.uploaded.prune(self.store);
+        self.showUploads();
     }
 
     /// Back and Forward show under Show Back and Forward Buttons, lit while
@@ -1122,6 +1137,7 @@ pub const Window = struct {
     /// it, and one opening dismisses the hover card.
     fn popoverChanged(self: *Window) void {
         if (self.popovers.takesKeys()) self.dismissCard();
+        self.lightUploads();
         self.showNumbers();
         self.titleTick();
     }
@@ -1147,8 +1163,8 @@ pub const Window = struct {
         self.fwd.stopAll();
         self.tabs.clear();
         self.prefs_save.detach();
-        self.dropAll(&self.uploads, null, endUpload);
-        self.dropAll(&self.downloads, null, endDownload);
+        self.dropAll(&self.uploads, null, endUpload, .cancelled);
+        self.dropAll(&self.downloads, null, endDownload, null);
         self.dropUpdate();
         self.popovers.unparent();
     }
@@ -1197,6 +1213,8 @@ pub const Window = struct {
         self.downloaded.clearAndFree(self.alloc);
         self.toasts.deinit();
         self.dropInsertPath();
+        self.dropUploadsPopover();
+        self.uploaded.deinit(self.alloc);
         self.folderEnd();
         self.recents.deinit();
         self.choices.deinit();
@@ -1401,7 +1419,7 @@ pub const Window = struct {
         self.endWaits(.reload);
         if (h.isUp()) if (self.callWaiting(h, .reload, "server.config_reload", api.NoArgs{}, null) != null) return;
         var buf: [160]u8 = undefined;
-        self.toasts.show(notice.reloadFailed(std.fmt.bufPrint(&buf, "{s} is not connected.", .{hosts.shownName(h)}) catch "The server is not connected."));
+        self.toasts.show(notice.reloadFailed(notice.notConnected(&buf, hosts.shownName(h))));
     }
 
     /// rex's answer: a failure shows at once; a load waits for the keymap
@@ -1532,6 +1550,7 @@ pub const Window = struct {
             .inactive_surface = panes.inactive_surface_opacity,
             .motion_ms = self.animationMs(),
         });
+        self.tabs.recolor(colors.quiet);
     }
 
     fn animationMs(self: *const Window) u32 {
@@ -1823,12 +1842,13 @@ pub const Window = struct {
 
     /// A toast's button was pressed: each domain's toasts answer here by
     /// their key.
-    fn toastButton(ctx: *anyopaque, key: desk_toasts.Key, id: u32) void {
+    fn toastButton(ctx: *anyopaque, toast: desk_toasts.Toast, id: u32) void {
         const self: *Window = @ptrCast(@alignCast(ctx));
-        log.line(.main, "toast-button", "key={t} id={d}", .{ key, id });
-        switch (key) {
+        log.line(.main, "toast-button", "key={t} id={d}", .{ toast.key, id });
+        switch (toast.key) {
             .link_ask => |serial| return self.answerLink(serial, id),
             .forward => |pid| return self.forwardButton(pid, id),
+            .forward_failed => return if (toast.again) |asked| self.startForward(asked),
             .download => |serial| return self.downloadButton(serial, id),
             .upload => |serial| return self.cancelUpload(serial),
             .update => return self.updateButton(id),
@@ -1836,19 +1856,15 @@ pub const Window = struct {
                 if (id != 1) return;
                 if (self.store.host(handle)) |held| self.store.retry(held);
             },
-            .host_waiting => |handle| {
-                const h = self.store.host(handle) orelse return;
-                self.toasts.show(hosts.waitNotice(h) orelse return);
-                return self.showWait(h);
-            },
+            .host_waiting => |handle| return self.showWait(self.store.host(handle) orelse return),
             else => {},
         }
         if (id != notice.open_file) return;
-        switch (key) {
+        switch (toast.key) {
             .config_problems_nom, .shortcuts_problems => {
                 const dir = self.config_dir orelse return;
                 var buf: [std.fs.max_path_bytes]u8 = undefined;
-                const name = if (key == .config_problems_nom) "config.toml" else shortcuts_mod.file_name;
+                const name = if (toast.key == .config_problems_nom) "config.toml" else shortcuts_mod.file_name;
                 self.openFile(std.fmt.bufPrintSentinel(&buf, "{s}/{s}", .{ dir, name }, 0) catch return);
             },
             .config_problems => {
@@ -2256,7 +2272,8 @@ pub const Window = struct {
             } else continue;
             const blocks = layer.blockList();
             var buf: title_mod.Buf = undefined;
-            const text = if (blocks.len == 0) "Floating" else title_mod.pane(&blocks[0], if (blocks[0].block_id) |b| h.?.factsOf(b) else null, self.cfg.config.titles.prefer_generated, &buf);
+            var dir_buf: title_mod.Buf = undefined;
+            const text = if (blocks.len == 0) "Floating" else title_mod.pane(&blocks[0], if (blocks[0].block_id) |b| h.?.factsOf(b) else null, self.cfg.config.titles.prefer_generated, &buf, &dir_buf).name;
             const label = c.gtk_label_new((arena.dupeSentinel(u8, text, 0) catch continue).ptr).?;
             c.gtk_label_set_ellipsize(@ptrCast(label), c.PANGO_ELLIPSIZE_END);
             const cut = c.adw_clamp_new().?;
@@ -2868,19 +2885,20 @@ pub const Window = struct {
 
     fn keyboardHeld(ctx: *anyopaque) bool {
         const self: *Window = @ptrCast(@alignCast(ctx));
-        return self.keyless != .no or self.popovers.takesKeys() or (self.palette.open and self.keyboardIn(self.palette.root));
+        return self.popovers.takesKeys() or (self.palette.open and self.keyboardIn(self.palette.root));
     }
 
     fn windowPressed(_: *c.GtkGestureClick, _: c.gint, x: f64, y: f64, data: ?*anyopaque) callconv(.c) void {
         const self: *Window = @ptrCast(@alignCast(data));
         self.awaited = null;
-        self.returnKeyboard();
         if (!self.palette.open) return;
         const at = c.gtk_widget_pick(self.window, x, y, c.GTK_PICK_DEFAULT) orelse return;
         if (within(at, self.toasts.box) or within(at, self.palette.root)) return;
         if (!self.palette.opts.sticky) return self.palette.close();
-        if (self.palette.asking != .prompt) return;
-        for (self.tabs.frames.values()) |f| if (within(at, f.root)) if (f.term) |t| t.grabFocus();
+        for (self.tabs.frames.values()) |f| if (within(at, f.root)) {
+            if (self.palette.asking != .prompt) return self.palette.close();
+            if (f.term) |t| t.grabFocus();
+        };
     }
 
     fn leavePrompt(self: *Window) void {
@@ -2908,7 +2926,6 @@ pub const Window = struct {
     }
 
     fn keyboardBack(self: *Window, before: ?*c.GtkWidget) void {
-        if (self.keyless != .no) return;
         if (before) |held| if (self.keepsKeyboard(held) and c.gtk_widget_grab_focus(held) != 0) return;
         self.tabs.grab();
     }
@@ -2923,37 +2940,12 @@ pub const Window = struct {
         return !self.chordsReach() or c.adw_application_window_get_visible_dialog(@ptrCast(self.window)) != null;
     }
 
-    fn boxBarred(self: *Window) bool {
-        return self.keyless != .no or self.boxOpen();
-    }
-
-    fn keyboardMoved(self: *Window) void {
-        if (c.gtk_window_get_focus(@ptrCast(self.window)) != null) self.keyless = .no;
-    }
-
-    fn lapse(self: *Window, box: enum { palette, menu, ask }) void {
-        const had = switch (box) {
-            .palette => self.palette.open and self.palette.asking != .host_login and (c.gtk_window_get_focus(@ptrCast(self.window)) == null or self.keyboardIn(self.palette.root)),
-            .menu => c.gtk_widget_get_visible(self.popovers.menu) != 0,
-            .ask => self.popovers.asked() != null,
-        };
-        if (had) {
-            self.keyless = if (box == .palette and self.palette.asking == .prompt and !self.palette.touched()) .rested else .typing;
-            c.gtk_window_set_focus(@ptrCast(self.window), null);
-        }
-        switch (box) {
-            .palette => self.palette.close(),
-            .menu => self.popovers.close(.menu),
-            .ask => self.popovers.close(.ask),
-        }
-    }
-
     fn settleBoxes(self: *Window) void {
-        if (self.palette.open) if (self.paletteAbout()) |subject| if (!self.store.stands(subject)) self.lapse(.palette);
+        if (self.palette.open) if (self.paletteAbout()) |subject| if (!self.store.stands(subject)) self.palette.close();
         if (c.gtk_widget_get_visible(self.popovers.menu) != 0) if (self.menu_target) |t| {
-            if (!self.store.stands(.{ .host = t.host, .session = t.session, .window = t.window, .block = t.block })) self.lapse(.menu);
+            if (!self.store.stands(.{ .host = t.host, .session = t.session, .window = t.window, .block = t.block })) self.popovers.close(.menu);
         };
-        if (self.popovers.asked()) |box| if (self.askedAbout(box)) |subject| if (!self.store.stands(subject)) self.lapse(.ask);
+        if (self.popovers.asked()) |box| if (self.askedAbout(box)) |subject| if (!self.store.stands(subject)) self.popovers.close(.ask);
     }
 
     fn paletteAbout(self: *const Window) ?store_mod.About {
@@ -2975,12 +2967,6 @@ pub const Window = struct {
         return if (path.box == box) .{ .host = path.host, .session = path.session, .block = path.block } else null;
     }
 
-    fn returnKeyboard(self: *Window) void {
-        if (self.keyless == .no) return;
-        self.keyless = .no;
-        self.tabs.grab();
-    }
-
     fn showsWait(self: *const Window, h: *const store_mod.Host) bool {
         return switch (self.palette.asking) {
             .host_login => |handle| handle == h.handle,
@@ -2989,12 +2975,28 @@ pub const Window = struct {
         };
     }
 
+    fn signsIn(self: *const Window, h: *const store_mod.Host) bool {
+        return self.palette.asking == .host_question and self.showsWait(h);
+    }
+
+    fn noticeBack(self: *Window, h: *const store_mod.Host) void {
+        self.toasts.show(hosts.waitNotice(h) orelse return);
+    }
+
     fn showWait(self: *Window, h: *store_mod.Host) void {
         const q = if (h.question) |*held| held else return self.showLogin(h);
         if (hosts.stale(q, self.store.asleepNow())) return self.askAnew(h);
-        const box = hosts.answerBox(self.arena.allocator(), h, q) catch return;
-        const asking: Asking = .{ .host_question = .{ .host = h.handle, .serial = q.serial } };
-        const opts: palette.Opts = .{ .placeholder = box.placeholder, .note = box.note, .sticky = true, .cancels = true, .box = .secret, .pick_only = q.asks == .host_key };
+        self.openSignIn(h, q.serial, self.signInOpts(h, q, .asking) catch return);
+        self.toasts.dismiss(.{ .host_waiting = h.handle });
+    }
+
+    fn signInOpts(self: *Window, h: *const store_mod.Host, q: *const store_mod.Question, part: hosts.BoxPart) !palette.Opts {
+        const box = try hosts.answerBox(self.arena.allocator(), h, q, part);
+        return .{ .placeholder = box.placeholder, .note = box.note, .sticky = true, .cancels = true, .signing_in = part == .signing_in, .box = .secret, .pick_only = q.asks == .host_key };
+    }
+
+    fn openSignIn(self: *Window, h: *const store_mod.Host, serial: ?u32, opts: palette.Opts) void {
+        const asking: Asking = .{ .host_question = .{ .host = h.handle, .serial = serial } };
         if (!opts.pick_only) return self.palette.openText(asking, h.name, opts);
         self.palette.openList(asking, h.name, &hosts.host_key_rows, &.{}, opts);
         self.palette.pick(null);
@@ -3008,26 +3010,50 @@ pub const Window = struct {
 
     fn settleAwaited(self: *Window) void {
         const h = self.store.host(self.awaited orelse return) orelse return;
-        const next = hosts.awaited(h, self.boxBarred());
+        const next = hosts.awaited(h, self.boxOpen());
         if (next == .keep) return;
         self.awaited = null;
         if (next == .open) self.showWait(h);
     }
 
-    fn answerQuestion(self: *Window, asked: palette.HostQuestion, text: ?[]const u8) void {
+    fn answerQuestion(self: *Window, asked: palette.HostQuestion, text: []const u8) void {
         const h = self.store.host(asked.host) orelse return;
-        if (text != null) self.added.add(self.alloc, h.listed_id) catch {} else self.added.remove(self.alloc, h.listed_id);
-        self.store.answer(h, asked.serial, text);
+        const opts = self.signInOpts(h, if (h.question) |*q| q else return, .signing_in) catch return;
+        self.added.add(self.alloc, h.listed_id) catch {};
+        self.store.answer(h, asked.serial orelse return, text);
+        self.openSignIn(h, null, opts);
         self.settleWaits();
         self.refresh();
+    }
+
+    fn cancelLogin(self: *Window, handle: store_mod.HostHandle) void {
+        const h = self.store.host(handle) orelse return;
+        self.added.remove(self.alloc, h.listed_id);
+        self.store.cancelLogin(h);
+        self.settleWaits();
+        self.refresh();
+    }
+
+    fn settleSignIn(self: *Window, h: *store_mod.Host) void {
+        if (!self.signsIn(h)) return;
+        switch (hosts.boxNext(h, self.palette.asking.host_question.serial)) {
+            .keep => {},
+            .ask, .login => self.showWait(h),
+            .close => self.palette.close(),
+            .lapse => {
+                self.added.add(self.alloc, h.listed_id) catch {};
+                self.palette.close();
+            },
+        }
     }
 
     fn showLogin(self: *Window, h: *store_mod.Host) void {
         const login = h.login orelse return;
         const items = links.loginItems(self.arena.allocator(), login.text) catch return;
-        const pick = if (self.showsWait(h)) links.samePick(self.palette.items, self.palette.selected(), items) else 0;
+        const pick: ?usize = if (self.signsIn(h)) null else if (self.showsWait(h)) links.samePick(self.palette.items, self.palette.selected(), items) else 0;
         self.palette.openList(.{ .host_login = h.handle }, h.name, items, &.{}, .{ .placeholder = hosts.login_title, .note = login.text, .pick_only = true });
         self.palette.pick(pick);
+        self.toasts.dismiss(.{ .host_waiting = h.handle });
     }
 
     fn settleWaits(self: *Window) void {
@@ -3036,17 +3062,17 @@ pub const Window = struct {
             if (hosts.waitNotice(h)) |held| {
                 if (self.toasts.rowOf(key) != null) self.toasts.show(held);
             } else self.toasts.dismiss(key);
-            if (self.showsWait(h)) switch (self.palette.asking) {
-                .host_question => |asked| if (h.question == null or h.question.?.serial != asked.serial) self.lapse(.palette),
-                else => if (h.login != null) self.showLogin(h) else self.palette.close(),
-            };
+            if (self.showsWait(h) and !self.signsIn(h)) if (h.question != null or h.login != null) self.showWait(h) else self.palette.close();
         }
         self.settleAwaited();
         const now = self.store.now();
-        for (self.store.hosts.items) |h| if (hosts.noticeDue(h, now)) {
-            self.toasts.show(hosts.waitNotice(h).?);
+        for (self.store.hosts.items) |h| {
+            const due = hosts.noticeDue(h, now);
+            self.settleSignIn(h);
+            if (!due) continue;
+            if (!self.showsWait(h)) self.noticeBack(h);
             self.store.changed();
-        };
+        }
         g.stopSource(&self.login_timer);
         const at = hosts.nextLoginDue(self.store) orelse return;
         self.login_timer = c.g_timeout_add(@intCast((at - now) / std.time.ns_per_ms + 1), &loginTimer, self);
@@ -3437,7 +3463,6 @@ pub const Window = struct {
     /// may rebuild the list it came from.
     fn go(self: *Window, target: rows.Target, picked: bool) void {
         if (picked) self.endFollow();
-        if (picked) self.returnKeyboard();
         self.history.moved();
         self.syncHistory();
         switch (target) {
@@ -3547,11 +3572,16 @@ pub const Window = struct {
         self.dismissCard();
         var buf: [8]u8 = undefined;
         const p = modifiers.pressOf(ctrl, keyval, keycode, state, &buf);
+        if (self.palette.open and self.palette.opts.signing_in) {
+            self.swallowed = keycode;
+            if (self.togglesPalette(p)) self.palette.close() else _ = palette.Palette.onKey(ctrl, keyval, keycode, state, &self.palette);
+            return 1;
+        }
         const held = keycode < self.consumed.capacity() and self.consumed.isSet(keycode);
         const typed_in = self.paneWithKeys();
         if (keycode < self.passed.capacity() and self.passed.isSet(keycode)) {
-            const picks_again = self.palette.open and (keyval == c.GDK_KEY_Return or keyval == c.GDK_KEY_KP_Enter);
-            if (self.keyless == .no and std.meta.eql(self.passed_to, typed_in) and !picks_again) {
+            const picks_again = (self.palette.open or self.keyboardIn(self.toasts.box)) and (keyval == c.GDK_KEY_Return or keyval == c.GDK_KEY_KP_Enter);
+            if (std.meta.eql(self.passed_to, typed_in) and !picks_again) {
                 if (self.lua_key == keycode) self.forwarded = .{ .lua = true, .prefix = &.{} };
                 return 0;
             }
@@ -3567,8 +3597,7 @@ pub const Window = struct {
             // The palette, or a popover, has the keys: only the palette's
             // own toggle closes it.
             if (held) return 1;
-            const b = self.keymap.first(p, self.keyCtx());
-            if (b == null or !self.palette.open or !std.mem.eql(u8, b.?.action, actions.spec(.palette_toggle).name)) {
+            if (!self.palette.open or !self.togglesPalette(p)) {
                 self.passOn(keycode, typed_in);
                 return 0;
             }
@@ -3584,11 +3613,6 @@ pub const Window = struct {
         defer self.showPills();
         switch (outcome) {
             .pass, .forward => {
-                if (self.keyless != .no) {
-                    if (keyval == c.GDK_KEY_Return or keyval == c.GDK_KEY_KP_Enter or keyval == c.GDK_KEY_Escape) self.keyless = .rested;
-                    self.swallowed = keycode;
-                    return 1;
-                }
                 if (outcome == .forward) self.forwarded = outcome.forward;
                 self.lua_key = if (outcome == .forward and outcome.forward.lua and outcome.forward.prefix.len == 0) keycode else null;
                 self.passOn(keycode, typed_in);
@@ -3602,6 +3626,17 @@ pub const Window = struct {
         }
         if (keycode < self.consumed.capacity()) self.consumed.set(keycode);
         return 1;
+    }
+
+    fn popoverKey(_: *c.GtkEventControllerKey, _: c.guint, keycode: c.guint, _: c.GdkModifierType, data: ?*anyopaque) callconv(.c) c.gboolean {
+        const self: *Window = @ptrCast(@alignCast(data));
+        self.passOn(keycode, null);
+        return 0;
+    }
+
+    fn togglesPalette(self: *Window, p: keymap.Press) bool {
+        const b = self.keymap.first(p, self.keyCtx()) orelse return false;
+        return std.mem.eql(u8, b.action, actions.spec(.palette_toggle).name);
     }
 
     fn passOn(self: *Window, keycode: c.guint, to: ?api.BlockId) void {
@@ -3744,7 +3779,6 @@ pub const Window = struct {
         defer watch.main.mark.back(old);
         const action = actions.under(self.cfg.config.sidebar.layout, r.action) orelse return;
         if (r.theirs and actions.personal(action)) return;
-        if (!r.remote and actions.reachesPane(action)) self.returnKeyboard();
         if (action == .navigate_back or action == .navigate_forward) return self.navigate(action == .navigate_back, !r.remote);
         if (!r.remote and action != .palette_toggle) self.history.moved();
         defer self.syncHistory();
@@ -3809,6 +3843,7 @@ pub const Window = struct {
             .font_increase, .font_decrease, .font_reset => return self.stepFont(action),
             .pane_stats_toggle => return self.stats.toggle(self),
             .notice_dismiss => return self.toasts.dismissNewest(),
+            .notice_details => return self.toasts.openNewest(),
             .config_reload => return self.reloadConfig(),
             .config_copy_path => return self.copyConfigPath(),
             .version_copy => return self.copyAbout(false),
@@ -4106,7 +4141,57 @@ pub const Window = struct {
             .menu => |at| self.paneMenu(b, at),
             .act => |action| self.paneAct(b, action),
             .sidebar => self.toggleSidebar(),
+            .uploads => self.openUploads(b),
+            .title => |inside| self.hovered(.{ .pane = b }, inside),
         }
+    }
+
+    fn openUploads(self: *Window, b: api.BlockId) void {
+        const host = self.tabs.host orelse return;
+        const frame = self.tabs.frames.get(b) orelse return;
+        self.dropUploadsPopover();
+        self.uploads_popover = UploadsPopover.init(self.alloc, .{ .host = host, .block = b });
+        const view = &self.uploads_popover.?;
+        g.connect(view.clear, "clicked", g.bind(Window, Window.clearUploads), self);
+        self.popovers.openAsk(.{ .widget = frame.header.uploads }, view.box);
+        self.showUploads();
+    }
+
+    fn dropUploadsPopover(self: *Window) void {
+        const view = if (self.uploads_popover) |*held| held else return;
+        view.deinit();
+        self.uploads_popover = null;
+    }
+
+    fn clearUploads(self: *Window) void {
+        const view = self.uploads_popover orelse return;
+        self.uploaded.clear(self.alloc, view.pane, self.runningUploads()) catch return;
+        self.showUploads();
+    }
+
+    fn runningUpload(u: *const Upload) ?desk_uploads.Running {
+        if (u.job != .sending or u.job.sending.kind != .raw) return null;
+        return .{ .serial = u.serial, .pane = .{ .host = u.to.host, .block = u.to.block }, .files = u.job.sending.files, .progress = u.shown };
+    }
+
+    fn runningUploads(self: *Window) []const desk_uploads.Running {
+        var out: std.ArrayList(desk_uploads.Running) = .empty;
+        for (self.uploads.items) |*u| if (runningUpload(u)) |held| out.append(self.arena.allocator(), held) catch break;
+        return out.items;
+    }
+
+    fn showUploads(self: *Window) void {
+        const running = self.runningUploads();
+        if (self.tabs.host) |host| for (self.tabs.frames.keys(), self.tabs.frames.values()) |block, frame| frame.header.setUploads((self.uploaded.rows(self.arena.allocator(), .{ .host = host, .block = block }, running) catch continue).len > 0);
+        const view = if (self.uploads_popover) |*held| held else return;
+        if (self.popovers.asked() != view.box) return self.dropUploadsPopover();
+        const rows_of = self.uploaded.rows(self.arena.allocator(), view.pane, running) catch return;
+        if (rows_of.len == 0 or self.tabs.host != view.pane.host or !self.tabs.frames.contains(view.pane.block)) return self.popovers.close(.ask);
+        view.draw(rows_of);
+    }
+
+    fn lightUploads(self: *Window) void {
+        for (self.tabs.frames.values()) |frame| g.setClass(frame.header.uploads, "nom-held", self.popovers.holds(frame.header.uploads));
     }
 
     fn paneChord(ctx: *anyopaque, a: actions.Action, buf: []u8) []const u8 {
@@ -4464,6 +4549,10 @@ pub const Window = struct {
 
     fn rowHovered(self: *Window, key: rows.Key, inside: bool) void {
         self.showNumbers();
+        self.hovered(.{ .row = key }, inside);
+    }
+
+    fn hovered(self: *Window, key: hover_mod.Key, inside: bool) void {
         const now = self.clock();
         if (inside) self.hover.enter(key, now) else self.hover.leave(now);
         self.hoverTick();
@@ -4493,36 +4582,49 @@ pub const Window = struct {
         return 0;
     }
 
-    fn openCard(self: *Window, key: rows.Key) void {
-        const row = rows.find(self.listed, key) orelse return self.dismissCard();
-        const t = switch (row.target) {
-            .tab => |held| held,
-            else => return self.dismissCard(),
-        };
-        const h = self.store.host(t.host) orelse return self.dismissCard();
-        const w = (h.view(t.session) orelse return self.dismissCard()).window(t.window) orelse return self.dismissCard();
-        const at: popover.Anchor = if (self.above())
-            .{ .widget = (self.bar.cells.get(key) orelse return self.dismissCard()).row, .arrow = false }
-        else
-            .{ .widget = (self.sidebar.cells.get(key) orelse return self.dismissCard()).row, .side = c.GTK_POS_RIGHT, .arrow = false };
+    fn openCard(self: *Window, key: hover_mod.Key) void {
         var arena: std.heap.ArenaAllocator = .init(self.alloc);
         defer arena.deinit();
-        const k = card_mod.build(arena.allocator(), h, t.session, w, &self.cfg.config, os.realNow(), key.kind == .item) catch return;
-        const print = g.fingerprint(.{ key, k });
+        const found = switch (key) {
+            .row => |row| self.rowCard(arena.allocator(), row),
+            .pane => |b| self.paneCard(arena.allocator(), b),
+        } orelse return self.dismissCard();
+        const print = g.fingerprint(.{ key, found.card });
         if (print == self.card_print and c.gtk_widget_get_visible(self.popovers.card) != 0) return;
         self.card_print = print;
-        self.popovers.openCard(at, hover_card.build(k), self.hover.fades);
+        self.popovers.openCard(found.at, hover_card.build(found.card), self.hover.fades);
     }
 
-    /// A press, a key, a scroll, or a menu or question opening: the card
-    /// closes and stays shut until the pointer enters a row again.
+    fn rowCard(self: *Window, arena: std.mem.Allocator, key: rows.Key) ?Carded {
+        const row = rows.find(self.listed, key) orelse return null;
+        const t = switch (row.target) {
+            .tab => |held| held,
+            else => return null,
+        };
+        const h = self.store.host(t.host) orelse return null;
+        const w = (h.view(t.session) orelse return null).window(t.window) orelse return null;
+        const at: popover.Anchor = if (self.above())
+            .{ .widget = (self.bar.cells.get(key) orelse return null).row, .arrow = false }
+        else
+            .{ .widget = (self.sidebar.cells.get(key) orelse return null).row, .side = c.GTK_POS_RIGHT, .arrow = false };
+        return .{ .at = at, .card = card_mod.build(arena, h, t.session, w, &self.cfg.config, os.realNow(), key.kind == .item) catch return null };
+    }
+
+    fn paneCard(self: *Window, arena: std.mem.Allocator, b: api.BlockId) ?Carded {
+        const frame = self.tabs.frames.get(b) orelse return null;
+        const at = self.hereOn(null) orelse return null;
+        const block = at.win.block(b) orelse return null;
+        const under: popover.Anchor = .{ .widget = frame.header.title_pill, .side = c.GTK_POS_BOTTOM, .arrow = false, .gap = card_gap };
+        return .{ .at = under, .card = card_mod.buildPane(arena, at.h, block, &self.cfg.config, os.realNow()) catch return null };
+    }
+
     fn dismissCard(self: *Window) void {
         self.hover.dismiss();
         g.stopSource(&self.hover_source);
         self.popovers.close(.card);
     }
 
-    fn sidebarEvent(_: *c.GtkEventControllerLegacy, event: *c.GdkEvent, data: ?*anyopaque) callconv(.c) c.gboolean {
+    fn pressOrScrollDismissesCard(_: *c.GtkEventControllerLegacy, event: *c.GdkEvent, data: ?*anyopaque) callconv(.c) c.gboolean {
         const self: *Window = @ptrCast(@alignCast(data));
         switch (c.gdk_event_get_event_type(event)) {
             c.GDK_BUTTON_PRESS, c.GDK_TOUCH_BEGIN, c.GDK_SCROLL => self.dismissCard(),
@@ -4847,7 +4949,7 @@ pub const Window = struct {
                 switch (u.job) {
                     .asking, .placing => {
                         var tb: [600]u8 = undefined;
-                        self.endUpload(i, transfers.copyFailed(u.serial, u.job.first(), transfers.host_dropped, &tb));
+                        self.endUpload(i, .{ .failed = transfers.copyFailed(u.serial, u.job.first(), transfers.host_dropped, &tb) });
                     },
                     .sending => |batch| batch.give(null, transfers.uploadFailure(.host_canceled)),
                 }
@@ -5370,6 +5472,7 @@ pub const Window = struct {
             return batch.destroy();
         };
         self.showUpload(&self.uploads.items[self.uploads.items.len - 1]);
+        self.showUploads();
     }
 
     fn startDrop(self: *Window, h: *store_mod.Host, to: Target, files: []upload.File) void {
@@ -5400,7 +5503,7 @@ pub const Window = struct {
             self.unwait(owner);
             return self.abandonDrop(job);
         };
-        if (h.blockCall(method, to.session, to.block, args, .{ .reply = .{ .owner = owner } }) == null) return self.endUpload(self.uploads.items.len - 1, transfers.copyFailed(self.upload_serial, job.first(), transfers.host_dropped, &tb));
+        if (h.blockCall(method, to.session, to.block, args, .{ .reply = .{ .owner = owner } }) == null) return self.endUpload(self.uploads.items.len - 1, .{ .failed = transfers.copyFailed(self.upload_serial, job.first(), transfers.host_dropped, &tb) });
         if (!h.hasTerminalCreator(to.session, to.block)) self.toasts.show(transfers.copying(self.upload_serial, job.first(), job.count(), sent, &tb));
     }
 
@@ -5412,18 +5515,18 @@ pub const Window = struct {
     fn copyAnswered(self: *Window, i: usize, o: store_mod.Outcome) void {
         const u = &self.uploads.items[i];
         var tb: [600]u8 = undefined;
-        if (!o.ok()) return self.endUpload(i, transfers.copyFailed(u.serial, if (transfers.paneGone(o.text())) u.job.first() else null, transfers.copyFailure(.{ .refused = o.text() }), &tb));
-        const unsent = transfers.copyFailed(u.serial, u.job.first(), "", &tb);
+        if (!o.ok()) return self.endUpload(i, .{ .failed = transfers.copyFailed(u.serial, if (transfers.paneGone(o.text())) u.job.first() else null, transfers.copyFailure(.{ .refused = o.text() }), &tb) });
+        const unsent: Ended = .{ .failed = transfers.copyFailed(u.serial, u.job.first(), "", &tb) };
         const answer = api.parse(drops.Answer, self.arena.allocator(), o.text()) catch return self.endUpload(i, unsent);
         if (u.job == .placing) {
             const name = if (u.job.count() == 1) u.job.first() else null;
-            return self.endUpload(i, if (answer.asks()) transfers.copyFailed(u.serial, name, transfers.copyFailure(.unreadable), &tb) else null);
+            return self.endUpload(i, if (answer.asks()) .{ .failed = transfers.copyFailed(u.serial, name, transfers.copyFailure(.unreadable), &tb) } else .landed);
         }
         const files = u.job.asking;
         const asked = drops.asked(self.alloc, files, answer) catch return self.endUpload(i, unsent);
         u.job = .{ .asking = asked };
-        if (asked.len == 0) return self.endUpload(i, null);
-        const failed = transfers.copyFailed(u.serial, asked[0].name, "", &tb);
+        if (asked.len == 0) return self.endUpload(i, .landed);
+        const failed: Ended = .{ .failed = transfers.copyFailed(u.serial, asked[0].name, "", &tb) };
         const h = self.store.host(u.to.host) orelse return self.endUpload(i, failed);
         const batch = upload.Batch.create(self.alloc, .tar, asked, h.dialTry(), self.store.wake) catch return self.endUpload(i, failed);
         u.job = .{ .sending = batch };
@@ -5452,21 +5555,29 @@ pub const Window = struct {
         self.toasts.show(if (r.why == .unreadable) transfers.copyFailed(self.upload_serial, r.name, why, &tb) else transfers.uploadFailed(self.upload_serial, why));
     }
 
-    fn endUpload(self: *Window, i: usize, t: ?desk_toasts.Toast) void {
-        const u = self.uploads.swapRemove(i);
+    fn endUpload(self: *Window, i: usize, how: Ended) void {
+        var u = self.uploads.swapRemove(i);
+        if (u.job == .sending) u.shown = u.job.sending.progress();
         self.unwait(u.owner);
         self.toasts.dismiss(.{ .upload = u.serial });
-        if (t) |toast| self.toasts.show(toast);
+        if (how == .failed) self.toasts.show(how.failed);
+        if (runningUpload(&u)) |held| self.uploaded.end(self.alloc, held, switch (how) {
+            .landed => .landed,
+            .cancelled => .cancelled,
+            .host_gone => .{ .failed = transfers.host_dropped },
+            .failed => |toast| .{ .failed = toast.body },
+        }) catch {};
         u.job.deinit(self.alloc);
+        self.showUploads();
     }
 
     /// Ends every upload or download in `list` to h, or every one when h is
     /// null, as `end` ends one.
-    fn dropAll(self: *Window, list: anytype, h: ?*store_mod.Host, comptime end: fn (*Window, usize, ?desk_toasts.Toast) void) void {
+    fn dropAll(self: *Window, list: anytype, h: ?*store_mod.Host, comptime end: anytype, how: anytype) void {
         var i = list.items.len;
         while (i > 0) {
             i -= 1;
-            if (h == null or list.items[i].to.host == h.?.handle) end(self, i, null);
+            if (h == null or list.items[i].to.host == h.?.handle) end(self, i, how);
         }
         if (h == null) list.clearAndFree(self.alloc);
     }
@@ -5474,7 +5585,7 @@ pub const Window = struct {
     fn cancelUpload(self: *Window, serial: u64) void {
         for (self.uploads.items, 0..) |u, i| if (u.serial == serial) {
             if (u.job == .sending and u.job.sending.kind == .tar) return u.job.sending.cancel();
-            return self.endUpload(i, null);
+            return self.endUpload(i, .cancelled);
         };
     }
 
@@ -5491,13 +5602,17 @@ pub const Window = struct {
             if (state != .running) {
                 var tb: [600]u8 = undefined;
                 const current = batch.files[@min(batch.progress().done, batch.files.len - 1)];
-                self.endUpload(i, if (state != .failed) null else switch (batch.kind) {
+                self.endUpload(i, if (state != .failed) .landed else .{ .failed = switch (batch.kind) {
                     .raw => transfers.uploadFailed(u.serial, transfers.uploadFailure(state.failed)),
                     .tar => transfers.copyFailed(u.serial, current.name, transfers.copyFailure(state.failed), &tb),
-                });
+                } });
                 continue;
             }
-            if (!std.meta.eql(batch.progress(), u.shown)) self.showUpload(u);
+            const moved = batch.progress();
+            if (!std.meta.eql(moved, u.shown)) {
+                if (batch.kind == .tar or moved.done != u.shown.done) self.showUpload(u) else u.shown = moved;
+                self.showUploads();
+            }
             const index = batch.takeWant() orelse continue;
             const f = batch.files[index];
             const h = self.store.host(u.to.host) orelse {
@@ -5602,7 +5717,7 @@ pub const Window = struct {
     /// Go to Directory ends as a cancel would, its list closed.
     fn dropFolder(self: *Window) void {
         self.folderEnd();
-        if (self.palette.asking == .directory) self.lapse(.palette);
+        if (self.palette.asking == .directory) self.palette.close();
     }
 
     /// Asks for `path`'s folders ("" is the program's own directory), and
@@ -6065,7 +6180,7 @@ pub const Window = struct {
             .open => |url| self.openLink(url),
             .copy => |url| self.setClipboard(url),
         };
-        if (asked == .host_question) return self.answerQuestion(asked.host_question, if (index == 0) "yes" else null);
+        if (asked == .host_question) return self.answerQuestion(asked.host_question, "yes");
         if (asked == .forward_port) return self.typed(asked, self.palette.items[index].title);
         if (index >= picks.len) return;
         const pick = picks[index];
@@ -6124,7 +6239,7 @@ pub const Window = struct {
         if (!h.isUp()) return;
         var buf: [200]u8 = undefined;
         const s = self.forwardSession(h);
-        if (forwards.refusal(&buf, forward.Forwards.rexFound(), s != null, hosts.shownName(h))) |why| return self.toasts.show(forwards.failed(0, "", why));
+        if (forwards.refusal(&buf, forward.Forwards.rexFound(), s != null, hosts.shownName(h))) |why| return self.toasts.show(forwards.failed("", why));
         const items = self.listeningRows(h, s.?) catch &.{};
         self.palette.openList(.{ .forward_port = .{ .host = h.handle, .session = s.? } }, "Forward Port", items, &.{}, .{ .placeholder = forwards.placeholder(&buf, hosts.shownName(h)), .box = .port });
     }
@@ -6146,18 +6261,16 @@ pub const Window = struct {
 
     pub fn forwardTyped(self: *Window, h: *store_mod.Host, s: api.SessionId, text: []const u8) bool {
         var buf: [300]u8 = undefined;
-        self.startForward(h, s, forwards.target(&buf, text) orelse return false, null, null);
+        self.startForward(.{ .host = h.key orelse return false, .session = s, .target = forwards.target(&buf, text) orelse return false });
         return true;
     }
 
     fn forwardLink(self: *Window, h: *store_mod.Host, s: api.SessionId, url: []const u8) void {
-        const lt = (forwards.linkTarget(url) catch return self.toasts.show(forwards.failed(0, url, forwards.bad_port))) orelse return;
+        const lt = (forwards.linkTarget(url) catch return self.toasts.show(forwards.failed(url, forwards.bad_port))) orelse return;
         var tb: [300]u8 = undefined;
         const target = forwards.childTarget(&tb, lt) orelse return;
-        self.startForward(h, s, target, url, null);
+        self.startForward(.{ .host = h.key orelse return, .session = s, .target = target, .url = url });
     }
-
-    const SignIn = struct { to: forwards.SignIn, block: ?api.BlockId };
 
     fn portsChanged(self: *Window, h: *store_mod.Host, b: api.BlockId, payload: std.json.Value) void {
         const key = self.store.keyText(h.key orelse return);
@@ -6175,13 +6288,14 @@ pub const Window = struct {
 
     /// One child per host, session and target: a live one is reused, its
     /// link opened at once or when it listens; else a new child starts.
-    fn startForward(self: *Window, h: *store_mod.Host, s: api.SessionId, target: []const u8, open_url: ?[]const u8, sign_in: ?SignIn) void {
+    fn startForward(self: *Window, asked: forwards.Ask) void {
+        const h = self.store.hostByKey(asked.host) orelse return c.gtk_widget_error_bell(self.window);
         // A forward is kept by its host's key, which a rename leaves alone.
-        const key = self.store.keyText(h.key orelse return);
-        const listen = forwards.ownPort(target);
-        if (self.fwd.findTarget(key, s, target)) |i| if (sign_in == null or self.fwd.children.items[i].listen == listen) {
+        const key = self.store.keyText(asked.host);
+        const listen = forwards.ownPort(asked.target);
+        if (self.fwd.findTarget(key, asked.session, asked.target)) |i| if (asked.sign_in == null or self.fwd.children.items[i].listen == listen) {
             const ch = &self.fwd.children.items[i];
-            const url = open_url orelse {
+            const url = asked.url orelse {
                 if (ch.port != null) self.showForwarding(ch);
                 return;
             };
@@ -6192,27 +6306,23 @@ pub const Window = struct {
             return;
         };
         var pb: [4096]u8 = undefined;
-        const rex = forward.Forwards.rexPath(&pb) orelse return self.toasts.show(forwards.failed(0, target, forwards.needs_rex));
-        const held: ?[]u8 = if (open_url) |url| self.alloc.dupe(u8, url) catch return else null;
-        const bind = if (sign_in) |si| forwards.signInBind(si.to.host) else "127.0.0.1";
-        const i = self.spawnForward(rex, h, key, s, target, held, bind, listen) orelse return;
-        if (sign_in) |si| self.fwd.children.items[i].sign_in = .{ .block = si.block, .seen = si.to.address.len > 0 };
+        const rex = forward.Forwards.rexPath(&pb) orelse return self.sayNotStarted(h, asked, .no_rex);
+        self.spawnForward(rex, h, asked, listen);
     }
 
-    /// Starts a child listening on `listen`, 0 for a free port, which opens
-    /// `held`, owned, once it listens; null when none starts.
-    fn spawnForward(self: *Window, rex: [:0]const u8, h: *store_mod.Host, key: []const u8, s: api.SessionId, target: []const u8, held: ?[]u8, bind: []const u8, listen: u16) ?usize {
-        const i = self.fwd.open(rex, key, h.dialTry(), s, target, bind, listen, nowMs(self)) catch |err| {
-            if (held) |u| self.alloc.free(u);
+    fn spawnForward(self: *Window, rex: [:0]const u8, h: *store_mod.Host, asked: forwards.Ask, listen: u16) void {
+        const held: ?[]u8 = if (asked.url) |url| self.alloc.dupe(u8, url) catch return else null;
+        const i = self.fwd.open(rex, self.store.keyText(asked.host), h.dialTry(), asked.session, asked.target, asked.bind, listen, nowMs(self)) catch |err| {
+            if (held) |url| self.alloc.free(url);
             std.log.warn("{s}: forward not opened: {s}", .{ h.name, @errorName(err) });
-            return null;
+            return self.sayNotStarted(h, asked, if (err == error.SshFailed) .no_tunnel else .not_run);
         };
         const ch = &self.fwd.children.items[i];
         ch.open_url = held;
+        ch.sign_in = asked.sign_in;
         ch.out_watch = c.g_unix_fd_add(ch.out.?, c.G_IO_IN | c.G_IO_HUP | c.G_IO_ERR, &forwardSaid, self);
         ch.err_watch = c.g_unix_fd_add(ch.err.?, c.G_IO_IN | c.G_IO_HUP | c.G_IO_ERR, &forwardSaid, self);
         self.armForwardTimer();
-        return i;
     }
 
     fn showForwarding(self: *Window, ch: *const forward.Child) void {
@@ -6240,8 +6350,7 @@ pub const Window = struct {
                 .listening => {
                     if (ch.open_url) |url| {
                         self.openForwarded(ch, url);
-                        self.alloc.free(url);
-                        ch.open_url = null;
+                        self.dropLink(ch);
                     }
                     self.showForwarding(ch);
                 },
@@ -6261,14 +6370,33 @@ pub const Window = struct {
     fn endedEarly(self: *Window, i: usize) void {
         const old = self.fwd.children.items[i];
         log.line(.main, "forward", "ended before it listened pid={d} reason={f}", .{ old.pid, log.q(old.why()) });
-        const h = if (self.store.knownKey(old.host)) |k| self.store.hostByKey(k) else null;
+        const key = self.store.knownKey(old.host) orelse return;
+        const h = self.store.hostByKey(key) orelse return;
+        const asked = askOf(key, &old);
         var pb: [4096]u8 = undefined;
         const rex = forward.Forwards.rexPath(&pb);
-        if (old.sign_in == null and forwards.freePortNext(old.listen, old.why()) and h != null and rex != null) {
-            self.fwd.children.items[i].open_url = null;
-            if (self.spawnForward(rex.?, h.?, old.host, old.session, old.target, old.open_url, "127.0.0.1", 0) != null) return;
+        if (old.sign_in == null and forwards.freePortNext(old.listen, old.why()) and rex != null) {
+            self.spawnForward(rex.?, h, asked, 0);
+        } else {
+            self.sayNotStarted(h, asked, .{ .ended = old.why() });
         }
-        self.toasts.show(forwards.ended(old.pid, old.target, old.why()));
+        self.dropLink(&self.fwd.children.items[i]);
+    }
+
+    fn askOf(host: store_mod.HostKey, ch: *const forward.Child) forwards.Ask {
+        return .{ .host = host, .session = ch.session, .target = ch.target, .url = ch.open_url, .bind = ch.bind, .sign_in = ch.sign_in };
+    }
+
+    fn sayNotStarted(self: *Window, h: *const store_mod.Host, asked: forwards.Ask, why: forwards.Why) void {
+        self.forward_failures += 1;
+        var arena = std.heap.ArenaAllocator.init(self.alloc);
+        defer arena.deinit();
+        self.toasts.show(forwards.notStarted(arena.allocator(), self.forward_failures, hosts.shownName(h), asked, why) catch return);
+    }
+
+    fn dropLink(self: *Window, ch: *forward.Child) void {
+        if (ch.open_url) |url| self.alloc.free(url);
+        ch.open_url = null;
     }
 
     fn armForwardTimer(self: *Window) void {
@@ -6284,7 +6412,10 @@ pub const Window = struct {
         while (self.fwd.late(nowMs(self))) |i| {
             const ch = &self.fwd.children.items[i];
             self.fwd.stop(i);
-            self.toasts.show(forwards.failed(ch.pid, ch.target, forwards.timed_out));
+            if (self.store.knownKey(ch.host)) |key| {
+                if (self.store.hostByKey(key)) |h| self.sayNotStarted(h, askOf(key, ch), .late);
+            }
+            self.dropLink(ch);
         }
         self.armForwardTimer();
         return 0;
@@ -6472,6 +6603,12 @@ pub const Window = struct {
     fn paletteClosed(ctx: *anyopaque, asked: Asking, picks: []const palette.Pick, answer: palette.Answer) void {
         const self: *Window = @ptrCast(@alignCast(ctx));
         if (asked == .prompt and (answer == .dismissed or answer == .replaced)) self.promptAnswer(prompts.cancelled);
+        const left: ?store_mod.HostHandle = switch (asked) {
+            .host_login => |handle| handle,
+            .host_question => |q| if (q.serial != null and (answer == .dismissed or answer == .replaced)) q.host else null,
+            else => null,
+        };
+        if (left) |handle| if (self.store.host(handle)) |h| self.noticeBack(h);
         if (answer == .replaced) return;
         self.tabs.grab();
         if (asked == .directory and (answer == .dismissed or answer == .typed)) self.folderEnd();
@@ -6483,7 +6620,7 @@ pub const Window = struct {
             .chosen => |index| self.chosen(asked, picks, index),
             .typed => |text| self.typed(asked, text),
             .secret => |text| if (asked == .host_question) self.answerQuestion(asked.host_question, text),
-            .cancelled => if (asked == .host_question) self.answerQuestion(asked.host_question, null),
+            .cancelled => if (asked == .host_question) self.cancelLogin(asked.host_question.host),
             .ticked => |ticks| self.ticked(ticks),
             .keybinding => |index| self.changeKeybinding(picks, index),
             .recorded => |spelled| self.recorded(asked, spelled),
@@ -6518,7 +6655,7 @@ pub const Window = struct {
             return;
         };
         const shown = if (p.block_id) |b| self.shownHost() == h and (if (self.here()) |at| at.win.block(b) != null else false) else true;
-        if (prompts.turnedAway(.{ .shown = shown, .typing = self.keyless == .typing, .prompted = self.prompt != null, .boxed = self.boxOpen() }, h.link.api_revision)) |why| {
+        if (prompts.turnedAway(.{ .shown = shown, .prompted = self.prompt != null, .boxed = self.boxOpen() }, h.link.api_revision)) |why| {
             defer p.destroy(self.alloc);
             _ = h.call("client.reply", prompts.refuse(fba.allocator(), p.call_id, why[0], why[1]) catch return, .none);
             return;
@@ -6605,7 +6742,7 @@ pub const Window = struct {
     fn dropPrompt(self: *Window) void {
         const op = self.endPrompt() orelse return;
         op.p.destroy(self.alloc);
-        if (self.palette.asking == .prompt) self.lapse(.palette);
+        if (self.palette.asking == .prompt) self.palette.close();
     }
 
     fn performRequested(self: *Window, h: *store_mod.Host, payload: []const u8) void {
@@ -6748,7 +6885,7 @@ pub const Window = struct {
             .open => |url| self.openLink(url),
             .ask => |url| self.askLink(url),
             .forward => |f| self.forwardLink(h, f.session, f.url),
-            .sign_in => |f| self.startForward(h, f.session, f.target, f.url, .{ .to = f.to, .block = p.block_id }),
+            .sign_in => |f| self.startForward(.{ .host = h.key orelse return null, .session = f.session, .target = f.target, .url = f.url, .bind = forwards.signInBind(f.to.host), .sign_in = .{ .block = p.block_id, .seen = f.to.address.len > 0 } }),
             .download => |d| self.startDownload(h, d.session, d.block, d.url),
         }
         return null;
@@ -6756,7 +6893,6 @@ pub const Window = struct {
 
     pub fn runNamed(self: *Window, name: []const u8, args: prompts.Args, raw: ?std.json.Value, origin: []const u8) void {
         if (prompts.resolve(name, args)) |r| return self.run(r);
-        self.returnKeyboard();
         const h = self.shownHost() orelse self.store.ownHost() orelse return;
         const s = self.place.session;
         var arena = std.heap.ArenaAllocator.init(self.alloc);
@@ -6769,7 +6905,7 @@ pub const Window = struct {
     }
 
     pub fn queued(self: *Window, h: *store_mod.Host, text: []const u8) void {
-        const boxed = self.boxBarred();
+        const boxed = self.boxOpen();
         const a = self.scripts_arena.allocator();
         for (prompts.queue(a, text), 0..) |act, i| self.scripts.append(self.alloc, .{ .host = h.handle, .asked = .{ .queued = .{ .act = act, .boxed = boxed, .follows = i > 0 } } }) catch return;
         self.runScripts();

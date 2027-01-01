@@ -23,7 +23,6 @@ pub fn uptime(buf: []u8, started_ms: ?i64, now_ms: i64) []const u8 {
         std.fmt.bufPrint(buf, "Running for {d}s", .{s})) catch "Running";
 }
 
-/// The running server's row: its uptime, and what exit_empty adds.
 pub fn rowText(buf: []u8, started_ms: ?i64, now_ms: i64, exit_empty: bool) []const u8 {
     var first: [64]u8 = undefined;
     const up = uptime(&first, started_ms, now_ms);

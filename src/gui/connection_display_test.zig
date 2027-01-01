@@ -23,8 +23,10 @@ const proc = @import("child.zig");
 const Settings = @import("settings.zig").Settings;
 const prefs = @import("../desk/prefs.zig");
 const endpoint = @import("../rex/endpoint.zig");
+const rex_host = @import("../rex/host.zig");
 const ssh_tunnel = @import("../rex/ssh_tunnel.zig");
 const api = @import("../rex/api.zig");
+const forward = @import("../rex/forward.zig");
 const release = @import("../release.zig");
 const install = @import("../install.zig");
 const signature = @import("../desk/signature.zig");
@@ -39,8 +41,6 @@ const build_options = @import("build_options");
 
 const testing = std.testing;
 
-/// A proxy from tests/gui run as the test's child: it says the port it
-/// listens on, answers each command a line, and ends when its stdin closes.
 const Proxy = struct {
     helper: test_pointer.Helper,
     port: u16,
@@ -85,7 +85,6 @@ fn addHost(rig: *Rig, name: []const u8, address: []const u8) !*store_mod.Host {
 test "a host behind TLS is reached and its pane draws, and a Retry while it is up doesn't cut a send it is slow to take; a forward from it listens; a certificate for another name keeps it down for a TLS reason" {
     const rig = try Rig.open("");
     var proxy: ?Proxy = null;
-    // The forward's rex child holds the proxy's stdin, so it goes first.
     defer {
         rig.close();
         if (proxy) |p| p.helper.stop();
@@ -104,14 +103,11 @@ test "a host behind TLS is reached and its pane draws, and a Retry while it is u
     const long: [900 << 10]u8 = @splat('1');
     for (0..9) |_| _ = secure.link.send("fill", &long);
 
-    // The certificate names localhost: the same server at 127.0.0.1 isn't it.
     const other = try addHost(rig, "other-name", try std.fmt.bufPrint(&address, "https://127.0.0.1:{d}", .{proxy.?.port}));
     try rig.until(.{ .host_down = other });
-    try testing.expectEqual(@import("../rex/host.zig").DownReason.tls, other.conn.down.reason);
+    try testing.expectEqual(rex_host.DownReason.tls, other.conn.down.reason);
     try testing.expect(!other.ever_up);
 
-    // A forward runs as its own rex child: it takes the host's TLS try, or
-    // plain HTTP meets the TLS port and it ends before it listens.
     win.showSession(secure, sid);
     win.run(.{ .action = .forward_port });
     try testing.expect(win.palette.open);
@@ -133,30 +129,135 @@ test "a host behind TLS is reached and its pane draws, and a Retry while it is u
     try testing.expect(!try test_rig.logHas("close err="));
 }
 
-test "an ssh host is reached through its tunnel and its pane draws; a tunnel that dies brings the host and its pane back as the same client through a new one; a forward from it listens; a host added with no server running has one started there and comes up; one whose server can't start says so in its popover, with where to look; a host ssh can't log in to says so at its first try and isn't tried again, and a network change dials it no more, though it dials the one whose server couldn't start" {
-    const rig = try Rig.open("");
+test "an ssh host that asks a password is reached through its tunnel and its pane draws, and after that one answer Forward Port, a localhost link and a sign-in link each open; a link that drops twice and one that freezes come back with nothing asked, as the same client, a forward going on in its own child on its own port, a sign-in's forward refused before them opened by its Try Again after them, and a code asked after that goes to the sign-in box; a link clicked with no tunnel open says the host isn't connected; a host added with no server running has one started there and comes up; one whose server can't start says so in its popover, with where to look; a host ssh can't log in to says so at its first try and isn't tried again, and a network change dials it no more, though it dials the one whose server couldn't start; Disconnect Host and closing the window leave no forward's block and no tunnel behind" {
+    defer rex_host.clock_state.ahead_ms.store(0, .monotonic);
+    const rig = try Rig.openWith("", .{ .keyboard = true, .fresh_prefs = true });
     defer rig.close();
     const win = rig.win.?;
+    try rig.until(.{ .active = win });
+    var opened: test_rig.Opened = .{};
+    opened.installLinks(win);
     const pointer = try test_pointer.Pointer.start(win.window);
     defer pointer.stop();
-    const h = try addHost(rig, "far", "ssh://nom-test@rex2.invalid");
+    const runtime = try std.Io.Dir.cwd().openDir(os.io(), try env("XDG_RUNTIME_DIR"), .{});
+    defer runtime.close(os.io());
+    defer runtime.deleteFile(os.io(), "ssh-answers-rex2") catch {};
+    var file: LoginFile = .{};
+    defer file.remove();
+    try file.write("rex2", "ask \"nom-test@rex2.invalid's password: \"\npass\n");
+    try rig.until(.{ .hosts_read = rig.host() });
+    const h = try listSsh(rig, "far", "ssh://nom-test@rex2.invalid");
+    var h_listed = try Listed.init(h);
+    defer h_listed.remove(rig);
+    try test_pointer.spinUntilTimed(Asks{ .h = h, .asks = .password }, Asks.reached);
+    try pressPill(win, pointer, h);
+    var secret_buf: [14]u8 = undefined;
+    const secret = randomWord(&secret_buf);
+    try typeSecret(rig, secret);
+    try rig.keyboard().press("enter");
     try rig.until(.{ .host_up = h });
     const sid = try rig.sessionOn(h, "ssh-test");
     try rig.showDrawn(h, sid);
 
-    const client = h.client_id;
-    try endTunnel("rex2");
-    try rig.until(.{ .up_again = .{ .host = h, .from = h.link.up_gen.? } });
-    try testing.expect(h.link.resumed);
-    try testing.expectEqualDeep(client, h.client_id);
-    try test_pointer.spinUntilTimed(rig.findPane(sid, null, false).?, Streaming.reached);
+    const term = rig.findPane(sid, null, false).?;
+    const block = term.pane.block;
+    var dir_buf: [512]u8 = undefined;
+    var line_buf: [2048]u8 = undefined;
+    _ = h.blockCall("com.superlogical.terminal.write", sid, block, .{ .data = try transfer_test.serveLinks(&line_buf, try transfer_test.servedDir(&dir_buf)) }, .none);
+    try test_rig.waitScreen(term, "http://localhost:");
+    const beside = try transfer_test.linkPort(term, "http://127.0.0.2:");
+    const back = try transfer_test.printedPort(term, "back ");
 
+    var typed_buf: [32]u8 = undefined;
+    const typed_target = try std.fmt.bufPrintSentinel(&typed_buf, "127.0.0.2:{d}", .{beside}, 0);
     win.run(.{ .action = .forward_port });
-    try testing.expect(win.palette.open);
-    test_rig.enterText(win, "9");
+    test_rig.enterText(win, typed_target);
     try rig.until(.{ .listening = win });
+    const typed_pid = win.fwd.children.items[0].pid;
+    const typed: transfer_test.Serves = .{ .port = win.fwd.children.items[0].port.? };
+    try testing.expect(typed.reached());
 
-    try rig.until(.{ .hosts_read = rig.host() });
+    try transfer_test.ctrlClickOn(rig.keyboard(), pointer, term, "http://localhost:");
+    try opened.wait(1);
+    const linked: transfer_test.Serves = .{ .port = forward.listenPort(opened.urls.items[0]).? };
+    try testing.expect(linked.reached());
+
+    const other = try Rig.openClient(try env("NOM_GUI_TEST_REX2"));
+    defer other.close();
+    try transfer_test.portListed(other, sid, block, back);
+    var auth_buf: [200]u8 = undefined;
+    const auth = try transfer_test.signInUrl(&auth_buf, back);
+    try test_rig.rexOpen(other, h, sid, block, .{ .url = auth, .forward = .{ .port = back, .host = "localhost", .address = "127.0.0.2" } });
+    try opened.wait(2);
+    try testing.expectEqualStrings(auth, opened.urls.items[1]);
+    const signed_in: transfer_test.Serves = .{ .port = back };
+    try testing.expect(signed_in.reached());
+    try (Answers{ .label = "rex2", .answers = &.{secret} }).expect();
+
+    var taken = try (try std.Io.net.IpAddress.parseIp4("127.0.0.2", 0)).listen(os.io(), .{});
+    const taken_port = taken.socket.address.getPort();
+    var refused_buf: [200]u8 = undefined;
+    const refused: transfer_test.SignInTold = .{ .win = win, .url = try transfer_test.signInUrl(&refused_buf, taken_port) };
+    {
+        defer taken.deinit(os.io());
+        try test_rig.rexOpen(other, h, sid, block, .{ .url = refused.url, .forward = .{ .port = taken_port, .host = "127.0.0.2" } });
+        try test_pointer.spinUntil(refused, transfer_test.SignInTold.reached);
+    }
+
+    try file.write("rex2", "again\nask \"nom-test@rex2.invalid's password: \"\npass\n");
+    const client = h.client_id;
+    for ([_]enum { reset, reset_again, frozen }{ .reset, .reset_again, .frozen }) |drop| {
+        errdefer std.debug.print("{t}\n", .{drop});
+        const up_gen = h.link.up_gen.?;
+        if (drop == .frozen) {
+            try signalTunnel("rex2", .USR1);
+            for (0..10) |_| {
+                h.link.pingNow();
+                try test_rig.framesPainted(win.window);
+                _ = rex_host.clock_state.ahead_ms.fetchAdd(rex_host.Keepalive.answer_ms, .monotonic);
+                h.link.pingNow();
+                try test_rig.framesPainted(win.window);
+                if (h.conn == .down) break;
+            }
+            try rig.until(.{ .host_down = h });
+            try testing.expectEqual(rex_host.DownReason.timed_out, h.conn.down.reason);
+        } else try signalTunnel("rex2", .TERM);
+        try rig.until(.{ .up_again = .{ .host = h, .from = up_gen } });
+        try testing.expect(h.link.resumed);
+        try testing.expectEqualDeep(client, h.client_id);
+        try test_pointer.spinUntilTimed(rig.findPane(sid, null, false).?, Streaming.reached);
+        try test_pointer.spinUntilTimed(typed, transfer_test.Serves.reached);
+        try testing.expect(win.fwd.findPid(typed_pid) != null);
+        try testing.expectEqual(@as(u32, 1), h.link.line.questions);
+    }
+    try (Answers{ .label = "rex2", .answers = &@as([4][]const u8, @splat(secret)) }).expect();
+    try pointer.click((win.toasts.rowOf(refused.find().?.key) orelse return error.TestNoNotice).buttons[0]);
+    try opened.wait(3);
+    try testing.expectEqualStrings(refused.url, opened.urls.items[2]);
+    try testing.expectEqual(@as(u32, 1), h.link.line.questions);
+
+    const before_code = h.link.up_gen.?;
+    try file.write("rex2", "again\nask \"(nom-test@rex2.invalid) Verification code: \"\npass\n");
+    try signalTunnel("rex2", .TERM);
+    try test_pointer.spinUntilTimed(Asks{ .h = h, .asks = .server }, Asks.reached);
+    try pressPill(win, pointer, h);
+    try typeSecret(rig, secret);
+    try rig.keyboard().press("enter");
+    try rig.until(.{ .up_again = .{ .host = h, .from = before_code } });
+    try (Answers{ .label = "rex2", .answers = &@as([5][]const u8, @splat(secret)) }).expect();
+
+    try file.write("rex2", "again\nWaiting.\n");
+    const from = h.link.up_gen.?;
+    try signalTunnel("rex2", .TERM);
+    try test_pointer.spinUntilTimed(h, TunnelGone.reached);
+    const unheard = win.forward_failures + 1;
+    try transfer_test.ctrlClickOn(rig.keyboard(), pointer, rig.findPane(sid, null, false).?, "http://127.0.0.2:");
+    var title_buf: [96]u8 = undefined;
+    _ = try rig.expectToast(.{ .forward_failed = unheard }, try std.fmt.bufPrint(&title_buf, "Couldn’t open localhost:{d} from far", .{beside}), "nom was connecting this computer to that page on far, but far isn’t connected. Ctrl+click it to try again.");
+    try file.write("rex2", "again\nWaiting.\npass\n");
+    try rig.until(.{ .up_again = .{ .host = h, .from = from } });
+    try file.write("rex2", "Waiting.\npass\n");
+
     for ([_][:0]const u8{ "ssh://nom-test@idle.invalid", "ssh://nom-test@startfail.invalid" }) |address| {
         win.run(.{ .action = .host_add });
         test_rig.enterText(win, address);
@@ -178,7 +279,7 @@ test "an ssh host is reached through its tunnel and its pane draws; a tunnel tha
 
     const locked = try addHost(rig, "locked", "ssh://nom-test@auth.invalid");
     try rig.until(.{ .host_failed = locked });
-    try testing.expectEqual(@import("../rex/host.zig").DownReason.ssh_login, locked.conn.down.reason);
+    try testing.expectEqual(rex_host.DownReason.ssh_login, locked.conn.down.reason);
     const broken_from = test_rig.downs(broken);
     Window.woke(win, false);
     try testing.expect(Trying.reached(broken));
@@ -186,8 +287,30 @@ test "an ssh host is reached through its tunnel and its pane draws; a tunnel tha
     try rig.until(.{ .attempted = .{ .host = broken, .from = broken_from } });
     try testing.expectEqual(@as(u64, 1), test_rig.downs(locked));
 
-    h.link.pause();
-    try test_pointer.spinUntilTimed(h, TunnelGone.reached);
+    for ([_]transfer_test.Serves{ typed, linked, signed_in }) |forwarded| try test_pointer.spinUntilTimed(forwarded, transfer_test.Serves.reached);
+    try testing.expect(try other.answerHas("session.list_blocks", .{ .session_id = sid }, api.tunnel_creator));
+    try holdForwards(win);
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    win.run(.{ .action = .host_disconnect, .host = "far" });
+    try test_pointer.spinUntilTimed(h, Rests.reached);
+    try testing.expectEqual(@as(usize, 0), try childrenHolding(arena.allocator(), std.os.linux.getpid(), "cmdline", "nom-test@rex2.invalid"));
+    try testing.expect(!try other.answerHas("session.list_blocks", .{ .session_id = sid }, api.tunnel_creator));
+
+    h_listed.remove(rig);
+    idle_listed.remove(rig);
+    broken_listed.remove(rig);
+    const again = try addHost(rig, "again", "ssh://nom-test@rex2.invalid");
+    try rig.until(.{ .host_up = again });
+    try rig.showDrawn(again, sid);
+    win.run(.{ .action = .forward_port });
+    test_rig.enterText(win, typed_target);
+    try rig.until(.{ .listening = win });
+    try testing.expect(try other.answerHas("session.list_blocks", .{ .session_id = sid }, api.tunnel_creator));
+    try holdForwards(win);
+    rig.close();
+    try testing.expectEqual(@as(usize, 0), try childrenHolding(arena.allocator(), std.os.linux.getpid(), "cmdline", "ssh-tunnel"));
+    try testing.expect(!try other.answerHas("session.list_blocks", .{ .session_id = sid }, api.tunnel_creator));
 }
 
 const login_link = "https://login.tailscale.com/a/example";
@@ -218,7 +341,7 @@ const LoginText = struct {
     }
 };
 
-test "a login ssh waits on: its first two seconds show nothing but the row's spinner, whose press opens the box; then a notice and the host's page say what it waits for, each with Details…; the box shows ssh's text and its link whole, later text joins it while it is open and keeps the picked link picked, or none once that link has gone, Return opens the picked one, Ctrl+Shift+Alt+C copies the first, and closing the box or the notice leaves the login waiting, the notice gone for good; logged in, the host comes up and the box closes; a refused one says it didn't finish, and a disconnect takes the box and the notice; nom.log holds the login's steps and none of ssh's text" {
+test "a login ssh waits on: its first two seconds show nothing but the row's spinner, whose press opens the box; then a notice and the host's page say what it waits for, each with Details…; the box shows ssh's text and its link whole, later text joins it while it is open and keeps the picked link picked, or none once that link has gone, Return opens the picked one, Ctrl+Shift+Alt+C copies the first, and closing the box or the notice leaves the login waiting; the notice is hidden while the box is open and comes back once it is left, and later text doesn't bring back one that was closed; logged in, the host comes up and the box closes; a refused one says it didn't finish, and a disconnect takes the box and the notice; a login that starts while a box signs in takes the box over once its notice is due, no row picked, and so does a question ssh then asks; nom.log holds the login's steps and none of ssh's text" {
     const rig = try Rig.openWith("", .{ .keyboard = true, .fresh_prefs = true });
     defer rig.close();
     const win = rig.win.?;
@@ -272,7 +395,7 @@ test "a login ssh waits on: its first two seconds show nothing but the row's spi
 
     try clickButton(pointer, win.toasts.rowOf(notice).?.buttons[0]);
     try rig.until(.{ .palette = .{ .win = win, .open = true } });
-    try testing.expect(test_rig.toastOf(win, notice) != null);
+    try testing.expect(test_rig.toastOf(win, notice) == null);
     try testing.expect(c.gtk_widget_get_mapped(win.palette.entry) == 0);
     for ([_][]const u8{ "studio", "This Host Is Waiting", login_text, "Open login.tailscale.com", login_link, "Copy Link", "Return", "Ctrl+Shift+Alt+C" }) |text| {
         errdefer std.debug.print("the box lacks {s}\n", .{text});
@@ -306,15 +429,19 @@ test "a login ssh waits on: its first two seconds show nothing but the row's spi
     try opened.wait(1);
     try testing.expectEqualStrings(long_link, opened.urls.items[0]);
     try testing.expect(h.login != null);
+    _ = try rig.expectToast(notice, "studio", login_line);
 
     try clickButton(pointer, win.status_details);
     try rig.until(.{ .palette = .{ .win = win, .open = true } });
+    try testing.expect(test_rig.toastOf(win, notice) == null);
     try rig.keyboard().press("ctrl+shift+alt+c");
     try rig.until(.{ .palette = .{ .win = win, .open = false } });
     var clip: [256]u8 = undefined;
     try testing.expectEqualStrings(login_link, try pane_test.clipboardText(win, &clip));
     try testing.expectEqual(@as(usize, 1), opened.urls.items.len);
 
+    _ = try rig.expectToast(notice, "studio", login_line);
+    try test_rig.framesPainted(win.window);
     try clickButton(pointer, test_rig.find(win.toasts.rowOf(notice).?.root, .{ .class = "nom-toast-close" }).?);
     try rig.until(.{ .toast = .{ .win = win, .key = notice, .present = false } });
     const waiting = login_text ++ "\n" ++ later ++ "\n" ++ last ++ "\n# Still waiting.";
@@ -363,7 +490,7 @@ test "a login ssh waits on: its first two seconds show nothing but the row's spi
     try waitLogin(win, &clock, refused, login_text);
     try file.write("auth", login_text ++ "\nrefuse\n");
     try rig.until(.{ .host_failed = refused });
-    try testing.expectEqual(@import("../rex/host.zig").DownReason.ssh_login_unfinished, refused.conn.down.reason);
+    try testing.expectEqual(rex_host.DownReason.ssh_login_unfinished, refused.conn.down.reason);
     try testing.expect(test_rig.toastOf(win, .{ .host_waiting = refused.handle }) == null);
 
     const term = try rig.newSession();
@@ -401,6 +528,45 @@ test "a login ssh waits on: its first two seconds show nothing but the row's spi
     try pointer.click(term.area);
     try rig.until(.{ .palette = .{ .win = win, .open = false } });
     try testing.expect(refused.login != null);
+
+    const asks_auth = "ask \"me@auth.invalid's password: \"\n";
+    defer runtime.deleteFile(os.io(), "ssh-answers-auth") catch {};
+    try file.write("auth", asks_auth);
+    win.store.retry(refused);
+    try test_pointer.spinUntilTimed(Asks{ .h = refused, .asks = .password }, Asks.reached);
+    try pressPill(win, pointer, refused);
+    try typeSecret(rig, "pq");
+    try rig.keyboard().press("enter");
+    try (Answers{ .label = "auth", .answers = &.{"pq"} }).expect();
+    try file.write("auth", asks_auth ++ login_text ++ "\n");
+    try test_pointer.spinUntilTimed(LoginText{ .h = refused, .text = login_text }, LoginText.reached);
+    clock.ns += 2 * std.time.ns_per_s - 1;
+    win.pump();
+    try expectSigningIn(win, refused);
+    clock.ns += 1;
+    win.pump();
+    try testing.expect(win.palette.asking == .host_login);
+    try testing.expect(test_rig.says(win.palette.root, login_text));
+    try testing.expect(c.gtk_widget_get_mapped(win.palette.spinner) == 0);
+    try testing.expectEqual(@as(?usize, null), win.palette.selected());
+    try testing.expect(test_rig.toastOf(win, .{ .host_waiting = refused.handle }) == null);
+    try rig.keyboard().press("enter");
+    try test_rig.framesPainted(win.window);
+    try testing.expect(win.palette.open);
+    try testing.expectEqual(@as(usize, 2), opened.urls.items.len);
+
+    try file.write("auth", asks_auth ++ login_text ++ "\nask \"Verification code: \"\n");
+    try test_pointer.spinUntilTimed(Asks{ .h = refused, .asks = .ssh }, Asks.reached);
+    try testing.expect(win.palette.open);
+    try testing.expect(win.palette.asking == .host_question);
+    try testing.expect(test_rig.toastOf(win, .{ .host_waiting = refused.handle }) == null);
+    try typeSecret(rig, "rs");
+    try rig.keyboard().press("enter");
+    try (Answers{ .label = "auth", .answers = &.{ "pq", "rs" } }).expect();
+    try testing.expect(win.palette.asking == .host_login);
+    try rig.keyboard().press("escape");
+    try rig.until(.{ .palette = .{ .win = win, .open = false } });
+    _ = try rig.expectToast(.{ .host_waiting = refused.handle }, "attic", login_line);
 
     try clickButton(pointer, win.toasts.rowOf(.{ .host_waiting = refused.handle }).?.buttons[0]);
     try rig.until(.{ .palette = .{ .win = win, .open = true } });
@@ -526,6 +692,41 @@ fn typeSecret(rig: *Rig, word: []const u8) !void {
     try test_pointer.spinUntilTimed(FieldHolds{ .win = rig.win.?, .n = word.len }, FieldHolds.reached);
 }
 
+fn expectSigningIn(win: *Window, h: *store_mod.Host) !void {
+    try test_pointer.spinUntil(SigningIn{ .win = win, .h = h }, SigningIn.reached);
+    try testing.expect(test_rig.says(win.palette.root, "Signing in\u{2026}"));
+    try testing.expect(c.gtk_widget_get_mapped(win.palette.spinner) != 0);
+    try testing.expect(!test_rig.says(win.palette.root, "Return"));
+    try testing.expectEqualStrings("", g.editableText(win.palette.entry));
+    try testing.expect(c.gtk_editable_get_editable(@ptrCast(win.palette.entry)) == 0);
+    try testing.expectEqual(@as(?usize, null), win.palette.selected());
+    try testing.expect(holdsKeyboard(win, win.palette.root));
+    try testing.expect(test_rig.toastOf(win, .{ .host_waiting = h.handle }) == null);
+}
+
+const SigningIn = struct {
+    win: *Window,
+    h: *store_mod.Host,
+
+    fn reached(s: SigningIn) bool {
+        return s.win.palette.open and switch (s.win.palette.asking) {
+            .host_question => |asked| asked.host == s.h.handle and asked.serial == null,
+            else => false,
+        };
+    }
+};
+
+fn expectAskedInBox(win: *Window, h: *store_mod.Host, note: []const u8) !void {
+    try testing.expect(win.palette.open);
+    try testing.expectEqual(h.handle, win.palette.asking.host_question.host);
+    try testing.expectEqual(h.question.?.serial, win.palette.asking.host_question.serial.?);
+    try testing.expect(test_rig.says(win.palette.root, note));
+    try testing.expect(c.gtk_widget_get_mapped(win.palette.spinner) == 0);
+    try testing.expectEqualStrings("", g.editableText(win.palette.entry));
+    try testing.expect(holdsKeyboard(win, win.palette.root));
+    try testing.expect(test_rig.toastOf(win, .{ .host_waiting = h.handle }) == null);
+}
+
 const FieldHolds = struct {
     win: *Window,
     n: usize,
@@ -535,7 +736,7 @@ const FieldHolds = struct {
     }
 };
 
-test "a question from ssh: no box opens by itself; the notice, the host's page and its row say what is wanted; the pill, the page's button and the notice's Answer open the box, whose field is masked; nothing typed isn't sent and too long an answer says so; Escape empties the field and leaves the question; an answer closes the box, reaches ssh whole and shows connecting; a wrong one brings the closed notice back; keys reach the terminal while the next question waits; Ctrl+Shift+. cancels, which waits for a Retry and says so; a host key is trusted only by picking its row, and the host comes up; a refusal after an answer shows the toast; a program's prompt, an agent's list and a server action's list or close question never cover the box, and an agent's split leaves it the keyboard; ssh giving up, a Retry, a disconnect and a removed host each close it mid-word, the rest and Return reach no pane, a prompt waits for that Return, and a click or a pane's shortcut gives the keyboard back; the secret is in no file, log, report, argv or environment, where a planted word is found; a press on a question older than 90 s asks afresh and its box opens at the new question, but not once the person has done something else or that attempt has failed; a late answer ssh can't connect after says the login timed out, and a drop soon after an answer doesn't" {
+test "a question from ssh: no box opens by itself; the notice, the host's page and its row say what is wanted; the pill, the page's button and the notice's Answer open the box, whose field is masked; nothing typed isn't sent and too long an answer says so; Escape or a click in a pane empties the field and leaves the question, whose notice comes back; an answer reaches ssh whole, and its box stays, signing in, where no key or click does anything and the field is empty; a wrong one asks again in that box, in a box left before then only in a notice; Cancel ends the login and its helper while it asks, signs in and waits for its next try, and waits for a Retry; a host key asked for after a password is trusted only by picking its row, and the box closes once the host is up, a held key typing nothing; a refusal after an answer closes it to the toast; two hosts' questions don't mix; a program's prompt, an agent's list and a server action's list or close question never cover the box, and an agent's split leaves it the keyboard; a refusal after an answer, ssh giving up with the box untouched or half typed, a Retry, a disconnect, also once answered, and a removed host each close it, and what is typed next reaches the focused pane; the secret is in no file, log, report, argv or environment, where a planted word is found; a press on a question older than 90 s asks afresh and its box opens at the new question, but not once the person has done something else or that attempt has failed; after a late answer ssh can't connect after, the box says the login timed out, and after a drop soon after an answer that the connection dropped" {
     const rig = try Rig.openWith("", .{ .keyboard = true, .fresh_prefs = true });
     defer rig.close();
     const win = rig.win.?;
@@ -546,6 +747,10 @@ test "a question from ssh: no box opens by itself; the notice, the host's page a
     defer pointer.stop();
     try rig.until(.{ .hosts_read = rig.host() });
     const session = (try rig.newSession()).pane.session;
+    var watch: keys_test.Watch = .{ .window = win.window };
+    watch.start(win);
+    defer watch.stop();
+    const held_key = test_keyboard.code("m") + 8;
     const runtime = try std.Io.Dir.cwd().openDir(os.io(), try env("XDG_RUNTIME_DIR"), .{});
     defer runtime.close(os.io());
     defer runtime.deleteFile(os.io(), "studio") catch {};
@@ -596,9 +801,10 @@ test "a question from ssh: no box opens by itself; the notice, the host's page a
     try testing.expect(c.gtk_widget_has_css_class(win.bar.dot, "nom-row-dot-asking") != 0);
     try pointer.click(win.bar.lead.cell);
     try rig.until(.{ .palette = .{ .win = win, .open = true } });
-    try testing.expect(test_rig.says(win.palette.root, "Sign in to studio as me."));
+    try expectAskedInBox(win, h, "Sign in to studio as me.");
     win.palette.close();
     try rig.apply("");
+    _ = try rig.expectToast(notice, "studio", "Waiting for a password");
     try clickButton(pointer, test_rig.find(win.toasts.rowOf(notice).?.root, .{ .class = "nom-toast-close" }).?);
     try rig.until(.{ .toast = .{ .win = win, .key = notice, .present = false } });
 
@@ -630,27 +836,46 @@ test "a question from ssh: no box opens by itself; the notice, the host's page a
     try rig.until(.{ .palette = .{ .win = win, .open = true } });
     try testing.expectEqualStrings("", g.editableText(win.palette.entry));
     try typeSecret(rig, wrong);
+    try test_rig.framesPainted(win.window);
+    const asking_height = c.gtk_widget_get_height(win.palette.root);
     try rig.keyboard().press("enter");
-    try rig.until(.{ .palette = .{ .win = win, .open = false } });
+    try expectSigningIn(win, h);
+    try test_rig.framesPainted(win.window);
+    try testing.expectEqual(asking_height, c.gtk_widget_get_height(win.palette.root));
     try (Answers{ .label = "studio", .answers = &.{wrong} }).expect();
     try expectDialling(win, h);
     try testing.expect(c.gtk_widget_get_visible(pill) == 0);
     try expectPage(win, "Connecting to studio", "");
+    try rig.keyboard().typeText("xy");
+    try rig.keyboard().press("down");
+    try rig.keyboard().press("enter");
+    try pointer.moveOnto(@ptrCast(c.gtk_list_box_get_row_at_index(@ptrCast(win.palette.list), 0).?));
+    try test_rig.quickClicks(pointer, 2);
+    try rig.keyboard().hold("m");
+    errdefer rig.keyboard().lift("m") catch {};
+    try watch.hear(held_key, 3);
+    try expectSigningIn(win, h);
 
     try file.write("studio", asks_password ++ asks_password);
     try test_pointer.spinUntilTimed(Asks{ .h = h, .asks = .password, .why = .wrong_answer }, Asks.reached);
-    _ = try rig.expectToast(notice, "studio", "That password didn\u{2019}t work.");
-    try testing.expect(!win.palette.open);
+    try watch.hear(held_key, 3);
+    try rig.keyboard().lift("m");
+    try expectAskedInBox(win, h, "Sign in to studio as me.\nThat password didn\u{2019}t work.");
     win.refresh();
     try expectPage(win, "studio Needs Your Answer", "That password didn\u{2019}t work.\n\nEnter the password for me@studio.invalid.");
-    try clickButton(pointer, win.toasts.rowOf(notice).?.buttons[0]);
-    try rig.until(.{ .palette = .{ .win = win, .open = true } });
-    try testing.expect(test_rig.says(win.palette.root, "Sign in to studio as me.\nThat password didn\u{2019}t work."));
     try typeSecret(rig, secret);
-    try rig.keyboard().press("enter");
+    try test_rig.framesPainted(win.window);
+    const asking_again_height = c.gtk_widget_get_height(win.palette.root);
+    try pointer.moveOnto(@ptrCast(c.gtk_list_box_get_row_at_index(@ptrCast(win.palette.list), 0).?));
+    try test_rig.quickClicks(pointer, 2);
+    try expectSigningIn(win, h);
+    try testing.expect(test_rig.says(win.palette.root, "Sign in to studio as me.\n"));
+    try test_rig.framesPainted(win.window);
+    try testing.expectEqual(asking_again_height, c.gtk_widget_get_height(win.palette.root));
+    try (Answers{ .label = "studio", .answers = &.{ wrong, secret } }).expect();
+    try rig.keyboard().press("escape");
     try rig.until(.{ .palette = .{ .win = win, .open = false } });
     try testing.expect(test_rig.toastOf(win, notice) == null);
-    try (Answers{ .label = "studio", .answers = &.{ wrong, secret } }).expect();
 
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
@@ -687,20 +912,50 @@ test "a question from ssh: no box opens by itself; the notice, the host's page a
     try file.write("studio", asks_password ++ asks_password ++ asks_code);
     try test_pointer.spinUntilTimed(Asks{ .h = h, .asks = .server }, Asks.reached);
     _ = try rig.expectToast(notice, "studio", "Waiting for an answer");
+    try testing.expect(!win.palette.open);
     try rig.keyboard().typeText("yz");
     try rig.until(.{ .drawn_has = .{ .term = term, .needle = "yz" } });
     try clickButton(pointer, pill);
     try rig.until(.{ .palette = .{ .win = win, .open = true } });
-    try testing.expect(test_rig.says(win.palette.root, "Sign in to studio as me.\n\nstudio asks:\n(me@studio.invalid) Verification code:"));
+    try expectAskedInBox(win, h, "Sign in to studio as me.\n\nstudio asks:\n(me@studio.invalid) Verification code:");
     try pointer.click(term.area);
-    try test_rig.framesPainted(win.window);
-    try testing.expect(win.palette.open);
-    _ = c.gtk_widget_grab_focus(win.palette.entry);
-    try rig.keyboard().press("ctrl+shift+.");
     try rig.until(.{ .palette = .{ .win = win, .open = false } });
-    try rig.until(.{ .host_failed = h });
-    try testing.expectEqual(@import("../rex/host.zig").DownReason.ssh_cancelled, h.conn.down.reason);
-    try testing.expect(test_rig.toastOf(win, .{ .host_unreachable = h.handle }) == null);
+    try testing.expect(h.question != null);
+    _ = try rig.expectToast(notice, "studio", "Waiting for an answer");
+    try pressPill(win, pointer, h);
+    try typeSecret(rig, wrong);
+    try rig.keyboard().press("enter");
+    try expectSigningIn(win, h);
+    try pointer.click(term.area);
+    try rig.until(.{ .palette = .{ .win = win, .open = false } });
+    try file.write("studio", asks_password ++ asks_password ++ asks_code ++ asks_code);
+    try test_pointer.spinUntilTimed(Asks{ .h = h, .asks = .server, .why = .wrong_answer }, Asks.reached);
+    _ = try rig.expectToast(notice, "studio", "That answer didn\u{2019}t work.");
+    try testing.expect(!win.palette.open);
+    for ([_]enum { asking, signing_in, between_tries }{ .asking, .signing_in, .between_tries }) |part| {
+        errdefer std.debug.print("canceled while {t}\n", .{part});
+        if (part != .asking) {
+            try file.write("studio", if (part == .signing_in) asks_password else asks_password ++ "close\n");
+            win.store.retry(h);
+            try test_pointer.spinUntilTimed(Asks{ .h = h, .asks = .password }, Asks.reached);
+        }
+        try pressPill(win, pointer, h);
+        if (part != .asking) {
+            try typeSecret(rig, wrong);
+            try rig.keyboard().press("enter");
+            try (Answers{ .label = "studio", .answers = if (part == .signing_in) &.{ wrong, secret, wrong, wrong } else &.{ wrong, secret, wrong, wrong, wrong } }).expect();
+            if (part == .between_tries) try rig.until(.{ .host_down = h });
+            try expectSigningIn(win, h);
+        }
+        if (part == .signing_in) try pointer.click(@ptrCast(c.gtk_list_box_get_row_at_index(@ptrCast(win.palette.list), 1).?)) else try rig.keyboard().press("ctrl+shift+.");
+        try rig.until(.{ .palette = .{ .win = win, .open = false } });
+        try test_pointer.spinUntil(win, paneHoldsKeyboard);
+        try rig.until(.{ .host_failed = h });
+        try testing.expectEqual(rex_host.DownReason.ssh_cancelled, h.conn.down.reason);
+        try testing.expectEqual(@as(usize, 0), try childrenHolding(arena.allocator(), std.os.linux.getpid(), "cmdline", "ssh-tunnel"));
+        try testing.expect(test_rig.toastOf(win, .{ .host_unreachable = h.handle }) == null);
+        try testing.expect(test_rig.toastOf(win, notice) == null);
+    }
     try expectFailed(win, h);
     try testing.expectEqualStrings("Retry", std.mem.span(c.gtk_button_get_label(@ptrCast(pill)).?));
     const body = try openTrouble(win, pointer, h);
@@ -708,12 +963,19 @@ test "a question from ssh: no box opens by itself; the notice, the host's page a
     win.popovers.close(.ask);
     try rig.until(.{ .popover = .{ .win = win, .kind = .ask, .open = false } });
 
-    try file.write("studio", asks_trust);
+    try file.write("studio", asks_password);
     try clickButton(pointer, pill);
-    try test_pointer.spinUntilTimed(Asks{ .h = h, .asks = .host_key }, Asks.reached);
-    try expectAsking(win, h, "Answer\u{2026}");
+    try test_pointer.spinUntilTimed(Asks{ .h = h, .asks = .password }, Asks.reached);
     try clickButton(pointer, pill);
     try rig.until(.{ .palette = .{ .win = win, .open = true } });
+    try typeSecret(rig, wrong);
+    try rig.keyboard().press("enter");
+    try expectSigningIn(win, h);
+    try file.write("studio", asks_password ++ asks_trust);
+    try test_pointer.spinUntilTimed(Asks{ .h = h, .asks = .host_key }, Asks.reached);
+    try expectAsking(win, h, "Answer\u{2026}");
+    try testing.expect(win.palette.open);
+    try testing.expect(test_rig.toastOf(win, notice) == null);
     try testing.expect(test_rig.says(win.palette.root, "This Host Is Waiting"));
     try testing.expect(c.gtk_widget_get_mapped(win.palette.entry) == 0);
     try testing.expectEqual(@as(?usize, null), win.palette.selected());
@@ -724,10 +986,21 @@ test "a question from ssh: no box opens by itself; the notice, the host's page a
     try testing.expect(h.question != null);
     try rig.keyboard().press("down");
     try rig.keyboard().press("enter");
-    try rig.until(.{ .palette = .{ .win = win, .open = false } });
-    try (Answers{ .label = "studio", .answers = &.{ wrong, secret, "yes" } }).expect();
-    try file.write("studio", asks_trust ++ "pass\n");
+    try expectSigningIn(win, h);
+    try testing.expect(c.gtk_widget_get_mapped(win.palette.entry) == 0);
+    try (Answers{ .label = "studio", .answers = &.{ wrong, secret, wrong, wrong, wrong, wrong, "yes" } }).expect();
+    rig.host().typed = null;
+    const from = rig.store.now();
+    try rig.keyboard().hold("m");
+    try watch.hear(held_key, 3);
+    try file.write("studio", asks_password ++ asks_trust ++ "pass\n");
     try rig.until(.{ .host_up = h });
+    try rig.until(.{ .palette = .{ .win = win, .open = false } });
+    try test_pointer.spinUntil(win, paneHoldsKeyboard);
+    try watch.hear(held_key, 3);
+    try testing.expectEqual(@as(usize, 0), rig.sent("client.key", from));
+    try testing.expect(rig.host().typed == null);
+    try rig.keyboard().lift("m");
     try testing.expect(c.gtk_widget_get_visible(pill) == 0);
 
     var other: LoginFile = .{};
@@ -741,22 +1014,32 @@ test "a question from ssh: no box opens by itself; the notice, the host's page a
     try rig.until(.{ .palette = .{ .win = win, .open = true } });
     try typeSecret(rig, wrong);
     try rig.keyboard().press("enter");
-    try rig.until(.{ .palette = .{ .win = win, .open = false } });
+    try expectSigningIn(win, attic);
     try other.write("auth", asks_code ++ "refuse\n");
     try rig.until(.{ .host_failed = attic });
-    try testing.expectEqual(@import("../rex/host.zig").DownReason.ssh_answer_refused, attic.conn.down.reason);
+    try testing.expectEqual(rex_host.DownReason.ssh_answer_refused, attic.conn.down.reason);
     _ = try rig.expectToast(.{ .host_unreachable = attic.handle }, "Couldn\u{2019}t connect to attic", "ssh couldn\u{2019}t log in to attic. Retry to try again.");
+    try testing.expect(!win.palette.open);
+    try rig.keyboard().typeText("aa");
+    try rig.until(.{ .drawn_has = .{ .term = term, .needle = "yzaa" } });
     const client = try Rig.openClient(try env("NOM_GUI_TEST_REX"));
     defer client.close();
     const me = rig.host().client_id.?;
-    for ([_][]const u8{ "yzaa", "yzaabb", "yzaabbcc", "yzaabbccdd" }, [_]enum { ssh_quits, retried, disconnected, removed }{ .ssh_quits, .retried, .disconnected, .removed }) |line, ends| {
+    for ([_][]const u8{ "yzaabb", "yzaabbcc", "yzaabbccdd", "yzaabbccddee", "yzaabbccddeeff", "yzaabbccddeeffgg" }, [_]enum { ssh_quits_untouched, ssh_quits, retried, disconnected, disconnected_signing_in, removed }{ .ssh_quits_untouched, .ssh_quits, .retried, .disconnected, .disconnected_signing_in, .removed }) |line, ends| {
         errdefer std.debug.print("the question ended by {t}\n", .{ends});
         try other.write("auth", asks_code);
         if (attic.conn == .paused) win.run(.{ .action = .host_connect, .host = "attic" }) else win.store.retry(attic);
         try test_pointer.spinUntilTimed(Asks{ .h = attic, .asks = .server }, Asks.reached);
         try clickButton(pointer, win.toasts.rowOf(.{ .host_waiting = attic.handle }).?.buttons[0]);
         try rig.until(.{ .palette = .{ .win = win, .open = true } });
-        try typeSecret(rig, "mn");
+        const secret_typed = if (ends == .ssh_quits_untouched) "" else "mn";
+        try typeSecret(rig, secret_typed);
+        const signing_in = ends == .disconnected_signing_in;
+        if (signing_in) {
+            try rig.keyboard().press("enter");
+            try expectSigningIn(win, attic);
+            try rig.keyboard().typeText("kl");
+        }
         try pointer.click(win.sidebar.cells.get(popover_test.tabKey(rig.host().view(session).?.windowList()[0].window_id.?)).?.row);
         const covered_at = rig.store.now();
         try rig.raisePrompt();
@@ -775,43 +1058,26 @@ test "a question from ssh: no box opens by itself; the notice, the host's page a
             _ = try rig.tabAppears(try test_rig.Block.of(rig, term), &.{});
         }
         try testing.expect(holdsKeyboard(win, win.palette.root));
-        try testing.expectEqualStrings("mn", g.editableText(win.palette.entry));
+        try testing.expectEqualStrings(if (signing_in) "" else secret_typed, g.editableText(win.palette.entry));
         switch (ends) {
-            .ssh_quits => try other.write("auth", asks_code ++ "quit\n"),
+            .ssh_quits_untouched, .ssh_quits => try other.write("auth", asks_code ++ "quit\n"),
             .retried => win.store.retry(attic),
-            .disconnected => try client.call("client.perform", .{ .client_id = me, .action = "client.host.disconnect", .args = .{ .host = "attic" } }),
+            .disconnected, .disconnected_signing_in => try client.call("client.perform", .{ .client_id = me, .action = "client.host.disconnect", .args = .{ .host = "attic" } }),
             .removed => try client.call("hosts.remove", .{ .id = attic_listed.id }),
         }
         try rig.until(.{ .palette = .{ .win = win, .open = false } });
-        try rig.keyboard().typeText("op");
-        try rig.raisePrompt();
-        try testing.expect(win.prompt == null);
-        try rig.keyboard().press("tab");
-        try rig.keyboard().press(if (ends == .removed) "escape" else "enter");
-        try test_pointer.spinUntil(win, test_rig.typingRested);
-        win.tabs.grab();
-        try test_rig.expectKeyboardNowhere(win);
-        if (ends == .disconnected) {
+        if (ends == .ssh_quits_untouched or ends == .ssh_quits) {
+            try rig.until(.{ .host_failed = attic });
+            _ = try rig.expectToast(.{ .host_unreachable = attic.handle }, "Couldn\u{2019}t connect to attic", "The login to attic didn\u{2019}t finish. Retry to start it again.");
+        }
+        const focused = rig.findPane(session, win.tabs.focused, false).?;
+        try rig.keyboard().typeText(line[line.len - 2 ..]);
+        try rig.until(.{ .drawn_has = .{ .term = focused, .needle = if (ends == .removed) line[line.len - 2 ..] else line } });
+        if (attic.conn == .paused) {
             try testing.expect(attic.question == null);
             try testing.expect(test_rig.toastOf(win, .{ .host_waiting = attic.handle }) == null);
-            try rig.raisePrompt();
-            try testing.expect(win.prompt != null);
-            try testing.expect(holdsKeyboard(win, win.palette.root));
-            try rig.keyboard().press("escape");
-            try rig.until(.{ .palette = .{ .win = win, .open = false } });
         }
-        switch (ends) {
-            .ssh_quits => try pointer.click(win.sidebar.cells.get(.{ .kind = .tab, .id = rig.host().view(session).?.windowList()[0].window_id.?.uuid }).?.row),
-            .retried => try rig.keyboard().press("ctrl+shift+]"),
-            .disconnected => {},
-            .removed => {
-                win.runNamed("nomnone", .{}, null, "key");
-                try testing.expect(c.gtk_window_get_focus(@ptrCast(win.window)) != null);
-                try pointer.click(term.area);
-            },
-        }
-        try rig.keyboard().typeText(line[line.len - 2 ..]);
-        try rig.until(.{ .drawn_has = .{ .term = term, .needle = line } });
+        if (ends == .removed) try pointer.click(term.area);
     }
 
     const asks_den = "ask \"me@den.invalid's password: \"\n";
@@ -867,7 +1133,7 @@ test "a question from ssh: no box opens by itself; the notice, the host's page a
 
     for ([_]struct { waited_ns: u64, why: @FieldType(store_mod.Question, "why"), notice: []const u8 }{
         .{ .waited_ns = hosts.question_stale_after_ns, .why = .timed_out, .notice = "The login timed out. Enter the password again." },
-        .{ .waited_ns = 0, .why = .first, .notice = "Waiting for a password" },
+        .{ .waited_ns = 0, .why = .dropped, .notice = "The connection dropped. Enter the password again." },
     }) |late| {
         errdefer std.debug.print("answered {d} ns after it was asked\n", .{late.waited_ns});
         const answered_serial = den.question.?.serial;
@@ -879,9 +1145,41 @@ test "a question from ssh: no box opens by itself; the notice, the host's page a
         try rig.keyboard().press("enter");
         try test_pointer.spinUntilTimed(AsksAnew{ .h = den, .after = answered_serial }, AsksAnew.reached);
         try testing.expectEqual(late.why, den.question.?.why);
+        try expectAskedInBox(win, den, try std.mem.concat(arena.allocator(), u8, &.{ "Sign in to den as me.\n", late.notice }));
+        try rig.keyboard().press("escape");
+        try rig.until(.{ .palette = .{ .win = win, .open = false } });
         _ = try rig.expectToast(den_notice, "den", late.notice);
-        try testing.expect(!win.palette.open);
     }
+
+    const asks_nook = "ask \"me@nook.invalid's password: \"\n";
+    var nook_file: LoginFile = .{};
+    try nook_file.write("nook", "");
+    defer nook_file.remove();
+    defer runtime.deleteFile(os.io(), "ssh-answers-nook") catch {};
+    const nook = try listSsh(rig, "nook", "ssh://me@nook.invalid");
+    const nook_id = try testing.allocator.dupe(u8, nook.listed_id);
+    defer testing.allocator.free(nook_id);
+    const nook_notice: @import("../desk/toasts.zig").Key = .{ .host_waiting = nook.handle };
+    try clickButton(pointer, win.toasts.rowOf(den_notice).?.buttons[0]);
+    try rig.until(.{ .palette = .{ .win = win, .open = true } });
+    try typeSecret(rig, wrong);
+    try rig.keyboard().press("enter");
+    try nook_file.write("nook", asks_nook);
+    try test_pointer.spinUntilTimed(Asks{ .h = nook, .asks = .password }, Asks.reached);
+    _ = try rig.expectToast(nook_notice, "nook", "Waiting for a password");
+    try expectSigningIn(win, den);
+    try clickButton(pointer, win.toasts.rowOf(nook_notice).?.buttons[0]);
+    try test_pointer.spinUntil(ShowsHost{ .win = win, .h = nook }, ShowsHost.reached);
+    try den_file.write("den", asks_den ++ "refuse\n");
+    try rig.until(.{ .toast = .{ .win = win, .key = .{ .host_unreachable = den.handle } } });
+    try expectAskedInBox(win, nook, "Sign in to nook as me.");
+    try typeSecret(rig, wrong);
+    try rig.keyboard().press("enter");
+    try expectSigningIn(win, nook);
+    try (Answers{ .label = "nook", .answers = &.{wrong} }).expect();
+    try client.call("hosts.remove", .{ .id = nook_id });
+    try rig.until(.{ .palette = .{ .win = win, .open = false } });
+    try testing.expect(paneHoldsKeyboard(win));
 }
 
 const asks_trust = "ask \"The authenticity of host 'studio.invalid (192.0.2.7)' can't be established.\\nED25519 key fingerprint is: SHA256:AAAAexampleexampleexampleexampleexampleexam\\nThis key is not known by any other names.\\nAre you sure you want to continue connecting (yes/no/[fingerprint])? \"\n";
@@ -991,7 +1289,7 @@ const RowsAndForwards = struct {
     }
 };
 
-test "every box and a question from ssh, each opened over the other: Return answers the one on screen; no box's Return reaches ssh, and a question's Return does nothing another box asks; once a question has ended by itself, a heading's +, a row's x, its menu closed by Escape and its drop each give the pane the keyboard; a key held in the box when it closes, or held after its question ended, types in no pane; a program's prompt over any box, a menu, Insert Path or Edit Host is refused and takes no keyboard, and one under a box the person opens is answered at once; Edit Host keeps the keyboard while another client splits the pane, and the new pane gets it when it closes" {
+test "every box and a question from ssh, each opened over the other: Return answers the one on screen; no box's Return reaches ssh, and a question's Return does nothing another box asks; a key held in the box when it closes, signed in or ended by itself, types in no pane; a program's prompt over any box, a menu, Insert Path or Edit Host is refused and takes no keyboard, and one under a box the person opens is answered at once; Edit Host keeps the keyboard while another client splits the pane, and the new pane gets it when it closes" {
     const rig = try Rig.openWith("", .{ .keyboard = true, .fresh_prefs = true });
     defer rig.close();
     const win = rig.win.?;
@@ -1074,13 +1372,14 @@ test "every box and a question from ssh, each opened over the other: Return answ
             const before = RowsAndForwards.of(rig);
             if (h == asked[0]) try rig.keyboard().press("down") else try typeSecret(rig, answer);
             try rig.keyboard().press("enter");
-            try rig.until(.{ .palette = .{ .win = win, .open = false } });
             answered += 1;
             try test_pointer.spinUntilTimed(AsksAnew{ .h = h, .after = serial }, AsksAnew.reached);
             try testing.expectEqualDeep(before, RowsAndForwards.of(rig));
 
             const open_serial = h.question.?.serial;
-            try pressPill(win, pointer, h);
+            try testing.expect(win.palette.open);
+            try testing.expectEqual(open_serial, win.palette.asking.host_question.serial.?);
+            try testing.expect(test_rig.toastOf(win, .{ .host_waiting = asked[2].handle }) != null);
             try opener.open(rig, pointer);
             try testing.expectEqual(if (opener.means == .prompt) .host_question else opener.means, std.meta.activeTag(win.palette.asking));
             try rig.keyboard().typeText(opener.finds);
@@ -1152,59 +1451,10 @@ test "every box and a question from ssh, each opened over the other: Return answ
         try test_rig.framesPainted(win.window);
     }
     const h = asked[1];
-    for ([_]enum { plus, cross, menu, drop }{ .plus, .cross, .menu, .drop }) |press| {
-        errdefer std.debug.print("the press is {t}\n", .{press});
-        try rig.showDrawn(rig.host(), session);
-        if (press == .cross) {
-            const had = rig.host().view(session).?.windowList().len;
-            win.run(.{ .action = .tab_new });
-            try test_pointer.spinUntil(transfer_test.Windows{ .h = rig.host(), .s = session, .want = had + 1 }, transfer_test.Windows.reached);
-        }
-        try test_pointer.spinUntilTimed(AsksAnew{ .h = h, .after = 0 }, AsksAnew.reached);
-        try pressPill(win, pointer, h);
-        win.store.retry(h);
-        try rig.until(.{ .palette = .{ .win = win, .open = false } });
-        try rig.keyboard().press("escape");
-        try test_pointer.spinUntil(win, test_rig.typingRested);
-        try test_rig.expectKeyboardNowhere(win);
-        const tabs = rig.host().view(session).?.windowList();
-        const row = popover_test.tabKey(tabs[0].window_id.?);
-        switch (press) {
-            .plus => {
-                try popover_test.pressFold(rig, pointer, .{ .kind = .session, .id = session.uuid }, false);
-                try test_pointer.spinUntil(transfer_test.Windows{ .h = rig.host(), .s = session, .want = tabs.len + 1 }, transfer_test.Windows.reached);
-            },
-            .cross => {
-                const want = tabs.len - 1;
-                try popover_test.pressX(rig, pointer, tabs[tabs.len - 1].window_id.?);
-                try test_pointer.spinUntil(transfer_test.Windows{ .h = rig.host(), .s = session, .want = want }, transfer_test.Windows.reached);
-            },
-            .menu => {
-                try pointer.rightClick(win.sidebar.cells.get(row).?.row);
-                try rig.until(.{ .popover = .{ .win = win, .kind = .menu, .open = true } });
-                try rig.keyboard().press("escape");
-                try rig.until(.{ .popover = .{ .win = win, .kind = .menu, .open = false } });
-            },
-            .drop => {
-                const grabbed = win.sidebar.cells.get(row).?.row;
-                try pointer.hover(grabbed);
-                try pointer.press();
-                try test_pointer.spinUntil(test_pointer.Flag{ .widget = grabbed, .flag = c.GTK_STATE_FLAG_ACTIVE }, test_pointer.Flag.reached);
-                try test_pointer.spinUntil(win.sidebar.list, test_pointer.dragArmed);
-                try pointer.moveTo(grabbed, 20, 6);
-                try test_pointer.spinUntil(win.sidebar.list, test_pointer.dragging);
-                try pointer.moveTo(win.sidebar.cells.get(popover_test.tabKey(tabs[1].window_id.?)).?.row, 20, 20);
-                try test_pointer.spinUntil(win.sidebar.list, test_pointer.movable);
-                try pointer.release();
-            },
-        }
-        try test_pointer.spinUntil(win, paneHoldsKeyboard);
-    }
-
     var watch: keys_test.Watch = .{ .window = win.window };
     watch.start(win);
     defer watch.stop();
-    for ([_]enum { signs_in, ended_mid_hold, ends_typing }{ .signs_in, .ended_mid_hold, .ends_typing }, [_][]const u8{ "enter", "m", "enter" }) |held, key| {
+    for ([_]enum { signs_in, ended_mid_hold }{ .signs_in, .ended_mid_hold }, [_][]const u8{ "enter", "m" }) |held, key| {
         errdefer std.debug.print("the held key {t}\n", .{held});
         try rig.showDrawn(rig.host(), session);
         try test_pointer.spinUntilTimed(AsksAnew{ .h = h, .after = 0 }, AsksAnew.reached);
@@ -1212,16 +1462,23 @@ test "every box and a question from ssh, each opened over the other: Return answ
         try typeSecret(rig, word);
         rig.host().typed = null;
         const from = rig.store.now();
-        if (held == .ends_typing) win.store.retry(h);
+        const serial = h.question.?.serial;
         try rig.keyboard().hold(key);
         errdefer rig.keyboard().lift(key) catch {};
         if (held == .ended_mid_hold) {
             try test_pointer.spinUntilTimed(FieldHolds{ .win = win, .n = word.len + 1 }, FieldHolds.reached);
             win.store.retry(h);
         }
+        if (held == .signs_in) {
+            try test_pointer.spinUntilTimed(AsksAnew{ .h = h, .after = serial }, AsksAnew.reached);
+            const next_serial = h.question.?.serial;
+            try watch.hear(test_keyboard.code(key) + 8, 3);
+            try testing.expectEqual(next_serial, h.question.?.serial);
+            try testing.expect(win.palette.open);
+            win.palette.close();
+        }
         try rig.until(.{ .palette = .{ .win = win, .open = false } });
         try watch.hear(test_keyboard.code(key) + 8, 3);
-        if (held != .signs_in) try pointer.click(rig.findPane(session, win.tabs.focused, false).?.area);
         try test_pointer.spinUntil(win, paneHoldsKeyboard);
         try watch.hear(test_keyboard.code(key) + 8, 3);
         try testing.expectEqual(@as(usize, 0), rig.sent("client.key", from));
@@ -1297,13 +1554,32 @@ fn glyphsIn(layout: *c.PangoLayout) c_int {
     return n;
 }
 
-fn endTunnel(label: []const u8) !void {
+fn signalTunnel(label: []const u8, signal: std.os.linux.SIG) !void {
     var path_buf: [512]u8 = undefined;
     const path = try std.fmt.bufPrint(&path_buf, "{s}/ssh-{s}.pid", .{ try env("XDG_RUNTIME_DIR"), label });
     var pid_buf: [16]u8 = undefined;
     const pid = try std.fmt.parseInt(std.os.linux.pid_t, try std.Io.Dir.cwd().readFile(os.io(), path, &pid_buf), 10);
-    try testing.expectEqual(std.os.linux.E.SUCCESS, std.os.linux.errno(std.os.linux.kill(pid, .TERM)));
+    try testing.expectEqual(std.os.linux.E.SUCCESS, std.os.linux.errno(std.os.linux.kill(pid, signal)));
 }
+
+fn holdForwards(win: *Window) !void {
+    var buf: [160]u8 = undefined;
+    var script: std.Io.Writer = .fixed(&buf);
+    try script.writeAll("sleep 0.2; kill -CONT");
+    for (win.fwd.children.items) |ch| {
+        try testing.expectEqual(std.os.linux.E.SUCCESS, std.os.linux.errno(std.os.linux.kill(ch.pid, .STOP)));
+        try script.print(" {d}", .{ch.pid});
+    }
+    try script.writeByte(0);
+    const text: [*:0]const u8 = @ptrCast(script.buffered().ptr);
+    _ = try os.spawn("/bin/sh", &[_:null]?[*:0]const u8{ "sh", "-c", text }, .{ .nowhere, .nowhere, .nowhere }, std.c.environ);
+}
+
+const Rests = struct {
+    fn reached(x: *store_mod.Host) bool {
+        return x.conn == .paused and !x.pausing;
+    }
+};
 
 const TunnelGone = struct {
     fn reached(h: *store_mod.Host) bool {
@@ -1727,8 +2003,6 @@ fn pressRetry(win: *Window, h: *store_mod.Host) !void {
     try pointer.click(test_rig.find(try openTrouble(win, pointer, h), .{ .class = "nom-trouble-retry" }).?);
 }
 
-/// Takes a host Add Host put off the throwaway rex's list again, which the
-/// suite's other windows share.
 const Listed = struct {
     id: []u8,
 
@@ -1833,9 +2107,6 @@ test "a host added from the window is listed with its spinner and no toast while
     defer front.helper.stop();
     try front.say("cut\n");
     var front_address: [32:0]u8 = undefined;
-    // Add Remote Host…: an address nom doesn't dial is said and Enter does
-    // nothing (the box stays); one it does is put on the server, which
-    // lists it for every client.
     try rig.until(.{ .host_up = rig.host() });
     win.run(.{ .action = .host_add });
     try testing.expect(win.palette.open and win.palette.asking == .add_host);
@@ -1922,8 +2193,6 @@ test "a host added from the window is listed with its spinner and no toast while
     try rig.until(.{ .popover = .{ .win = win, .kind = .ask, .open = false } });
     try testing.expectEqual(@as(u32, 0), activations.count);
 
-    // The lead of a host with no trouble claims nothing: its row is
-    // activated as by a press anywhere on it.
     const rig_cells = win.sidebar.cells.get(rows.hostKey(rig.host())).?;
     try pointer.click(rig_cells.lead.?.cell);
     try test_pointer.spinUntil(&activations, test_rig.Activations.reached);
@@ -1988,9 +2257,6 @@ test "a host added from the window is listed with its spinner and no toast while
     try expectDialling(win, h);
     try rig.until(.{ .attempted = .{ .host = h, .from = woke_from } });
 
-    // Each host added from the window says so, the second added before the
-    // first's first attempt ended; each toast goes when its host comes up,
-    // whichever host was added last, or leaves rex's list.
     const proxy = try Proxy.start("cut_proxy.py", &.{try env("NOM_GUI_TEST_REX2")});
     defer proxy.helper.stop();
     try proxy.say("cut\n");
@@ -2039,8 +2305,6 @@ test "a pane another client opened in a tab behind a down host's page keeps its 
     const h = try addHost(rig, "cut", try std.fmt.bufPrint(&address, "127.0.0.1:{d}", .{proxy.port}));
     try rig.until(.{ .host_up = h });
     const sid = try rig.sessionOn(h, "cut-test");
-    // The cut host asks its own host list; once it is read, it drops no
-    // host put on the first's list after.
     try rig.until(.{ .hosts_read = h });
     const back = try rig.second();
     _ = back.callWith("session.destroy", .{ .session_id = leaving_session }, .none);
@@ -2136,7 +2400,6 @@ test "a pane another client opened in a tab behind a down host's page keeps its 
     const client = h.client_id.?;
     try testing.expect(!win.tabs.frames.get(term.pane.block).?.pill.marked("nom-pill-notice"));
 
-    // Another client, not behind the proxy, types while the link is cut.
     other.host().attach(sid);
     const Attached = struct {
         fn reached(o: *@TypeOf(other.*)) bool {
@@ -2166,8 +2429,6 @@ test "a pane another client opened in a tab behind a down host's page keeps its 
     try testing.expectEqualStrings("This Computer", std.mem.span(c.gtk_label_get_text(@ptrCast(win.sidebar.cells.get(rows.hostKey(h)).?.title))));
     try testing.expectEqualStrings("tabs", std.mem.span(c.gtk_stack_get_visible_child_name(@ptrCast(win.stack)).?));
     try testing.expectEqual(term, only(win).?);
-    // The command's output is on the server's screen, and the pane's link
-    // is still cut.
     const block = term.pane.block;
     try other.call("com.superlogical.terminal.write", .{ .session_id = sid, .block_id = block, .args = .{ .data = "echo cut-mark-$((6*7))\n" } });
     const Printed = struct {
@@ -2260,8 +2521,6 @@ test "a pane another client opened in a tab behind a down host's page keeps its 
     try testing.expect(h.client_id.?.eql(client));
     try testing.expect(st.resumes.load(.monotonic) > resumes);
     try test_rig.waitScreen(term, "cut-mark-42");
-    // The worker reads its commands, the up's among them, before the
-    // output that follows them.
     try other.call("com.superlogical.terminal.write", .{ .session_id = sid, .block_id = block, .args = .{ .data = "echo up-mark-$((6*7))\n" } });
     try test_rig.waitScreen(term, "up-mark-42");
     try testing.expectEqual(drops, st.drops.load(.monotonic));
@@ -2270,8 +2529,6 @@ test "a pane another client opened in a tab behind a down host's page keeps its 
     try testing.expect(c.gtk_widget_get_visible(up_lead.spinner.?) == 0);
     try testing.expect(c.gtk_widget_has_css_class(up_lead.icon, "warning") == 0);
     try testing.expectEqualStrings("nom-host-laptop-symbolic", std.mem.span(c.gtk_image_get_icon_name(@ptrCast(up_lead.icon)).?));
-    // The shown tab was laid out again with the link back and the window
-    // still behind: it took nothing.
     try testing.expectEqual(@as(usize, 0), test_rig.records(h, .call, "session.own_block", away_from));
     try testing.expect(h.view(sid).?.windowOf(block).?.block(block).?.owner.?.eql(other.host().client_id.?));
     c.gtk_window_destroy(@ptrCast(behind));
@@ -2319,9 +2576,6 @@ test "a pane another client opened in a tab behind a down host's page keeps its 
     try test_pointer.spinUntil(win, Back.reached);
     try testing.expectEqual(@as(usize, 0), test_rig.records(h, .call, "com.superlogical.terminal.resize", steady_from));
 
-    // Only the pane's stream is cut, and nothing prints: the host stays up,
-    // its live link answering the ping the drop asks for, and the pane's own
-    // link shows the pill and takes it away.
     const downs = test_rig.downs(h);
     try proxy.say("cut data\n");
     try test_pointer.spinUntil(reconnecting, test_rig.PaneSays.reached);
@@ -2455,7 +2709,6 @@ test "a cut ends every wait still owed rex's answer, telling nothing: Move into 
     const joining_tab = h.view(from).?.windowOf(joining).?.window_id.?;
     const sid = try rig.sessionOn(h, "cut-test");
     const block = (try showOpen(win, h, sid)).pane.block;
-    // The window is active, as the cut link's was when it came here.
     _ = try rig.startKeyboard();
     try rig.until(.{ .active = win });
 
@@ -2469,13 +2722,10 @@ test "a cut ends every wait still owed rex's answer, telling nothing: Move into 
         }
     };
     try test_pointer.spinUntil(NewTab{ .win = win, .first = block }, NewTab.reached);
-    // A host file's path on screen, for a download behind the hold.
     const shown = only(win).?;
     const run_dir = std.mem.span(os.getenv("XDG_RUNTIME_DIR") orelse return error.TestNoRuntimeDir);
     var path_buf: [512]u8 = undefined;
     const held_file = try std.fmt.bufPrint(&path_buf, "{s}/nom-held.bin", .{run_dir});
-    // A second pane, so the tab offers Move Pane to New Tab: below, so the
-    // path's line keeps the pane's width.
     win.run(.{ .action = .split_down });
     const Split = struct {
         fn reached(w: *Window) bool {
@@ -2483,7 +2733,6 @@ test "a cut ends every wait still owed rex's answer, telling nothing: Move into 
         }
     };
     try test_pointer.spinUntil(win, Split.reached);
-    // The typed line splits the path, so only the output shows it whole.
     var line_buf: [600]u8 = undefined;
     _ = h.blockCall("com.superlogical.terminal.write", shown.pane.session, shown.pane.block, .{ .data = try std.fmt.bufPrint(&line_buf, "clear; echo {s}/nom-\"\"held.bin\r", .{run_dir}) }, .none);
     try test_rig.waitScreen(shown, "/nom-held.bin ");
@@ -2508,8 +2757,6 @@ test "a cut ends every wait still owed rex's answer, telling nothing: Move into 
     try testing.expectEqual(@as(usize, 1), win.waiting(.preview));
     win.run(.{ .action = .split_right });
     win.run(.{ .action = .insert_path });
-    // Insert Path's popover takes the keys first, so the window is behind
-    // when Go to Directory's list opens and it stays open until the cut.
     try rig.until(.{ .inactive = win });
     win.run(.{ .action = .move_to_new_tab });
     win.run(.{ .action = .go_to_directory });
@@ -2538,14 +2785,11 @@ test "a cut ends every wait still owed rex's answer, telling nothing: Move into 
     };
     try test_pointer.spinUntil(popover_test.BlockIn{ .h = other.host(), .session = sid, .block = joining, .tab = joining_tab }, popover_test.BlockIn.reached);
     try test_pointer.spinUntil(TabHolds{ .h = other.host(), .s = sid, .tab = filling, .panes = 4 }, TabHolds.reached);
-    // The warning lines' budget for this second is spent: each lost call
-    // is logged all the same.
     const log = @import("../log.zig");
     for (0..log.default_per_second) |_| log.line(.nom, std.log.Level.warn.asText(), "", .{});
     try proxy.say("cut\n");
     try rig.until(.{ .host_down = h });
     try testing.expect(win.into == null);
-    // Go to Directory's list closes, as Escape would close it.
     try testing.expect(win.folder == null and !win.palette.open);
     try testing.expect(win.away == null);
     try testing.expectEqual(@as(usize, 0), win.downloads.items.len);
@@ -2553,10 +2797,7 @@ test "a cut ends every wait still owed rex's answer, telling nothing: Move into 
     try testing.expect(!win.ahead.waits());
     try testing.expectEqual(@as(usize, 0), test_rig.records(h, .call, "block.event", typed_from));
     try testing.expect(win.insert_path.?.asked == null);
-    // Only the open popover's wait is left: it lists again as typed.
     try testing.expectEqual(win.waiting(.insert_path), win.waits.count());
-    // Each ends quietly, as a cancel would: no toast, and Insert Path's rows
-    // stay as they were.
     for ([_]@import("../desk/failure.zig").Act{ .pane, .tab_new, .preview }) |act| try testing.expect(test_rig.toastOf(win, .{ .call_failed = act }) == null);
     try testing.expect(test_rig.toastOf(win, .{ .download_failed = 1 }) == null);
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
@@ -2681,8 +2922,6 @@ fn only(w: *Window) ?*@import("terminal_widget.zig").TerminalWidget {
     return frames[0].term;
 }
 
-/// Shows the host's session and waits until its pane, the window's only
-/// one, has drawn with its data stream open.
 fn showOpen(win: *Window, h: *store_mod.Host, sid: api.SessionId) !*@import("terminal_widget.zig").TerminalWidget {
     win.showSession(h, sid);
     const Open = struct {
@@ -2731,10 +2970,9 @@ test "with no server on this computer the window offers Start Rex Server, on its
     const win = rig.win.?;
     const own = rig.host();
     try rig.until(.{ .host_down = own });
-    try testing.expectEqual(@import("../rex/host.zig").DownReason.refused, own.conn.down.reason);
+    try testing.expectEqual(rex_host.DownReason.refused, own.conn.down.reason);
     try rig.until(.{ .host_failed = own });
 
-    // Given --rex, as every rig run is: the trouble, and no offer.
     win.refresh();
     try testing.expectEqualStrings("status", std.mem.span(c.gtk_stack_get_visible_child_name(@ptrCast(win.stack)).?));
     try testing.expect(c.gtk_widget_get_visible(win.status_start) == 0);
@@ -2889,11 +3127,6 @@ test "Disconnect Host… rests a host without dialling until Connect Host…: it
     try testing.expect(h.conn == .paused and h.sessions.items.len == 0);
     win.refresh();
     try testing.expect(rows.find(win.listed, rows.hostKey(h)) == null);
-    const Rests = struct {
-        fn reached(x: *store_mod.Host) bool {
-            return x.conn == .paused and !x.pausing;
-        }
-    };
     try test_pointer.spinUntil(h, Rests.reached);
     try test_pointer.spinUntil(PrefsHold{ .win = win, .id = id, .held = true }, PrefsHold.reached);
     const ups = h.link.line.stats.ups.load(.monotonic);
@@ -2947,7 +3180,6 @@ test "Edit Host… saves a host's name, address and icon on the server and keeps
 
     const sid = try rig.sessionOn(h, "edit-test");
     _ = try showOpen(win, h, sid);
-    // The host gets its name back for the suite's others, whatever happens.
     errdefer _ = own.callWith("hosts.put", .{ .host = .{ .id = h.listed_id, .label = "two", .endpoints = .{two} } }, .none);
 
     win.run(.{ .action = .host_edit, .host = "two" });
@@ -2962,8 +3194,6 @@ test "Edit Host… saves a host's name, address and icon on the server and keeps
     try testing.expect(c.gtk_widget_is_sensitive(dialog.save) == 0);
     c.gtk_editable_set_text(@ptrCast(dialog.url), two);
     try testing.expect(c.gtk_widget_is_sensitive(dialog.save) != 0 and dialog.checked().problem() == null);
-    // The pane on screen as the sheet is saved, and the host's row: what the
-    // rename must keep.
     const block = win.tabs.frames.keys()[0];
     const row_key = rows.hostKey(h);
     const ups = h.link.line.stats.ups.load(.monotonic);
@@ -2978,9 +3208,6 @@ test "Edit Host… saves a host's name, address and icon on the server and keeps
         }
     };
     try test_pointer.spinUntil(h, Shown.reached);
-    // The rename kept the host: the same link, never redialled, and the same
-    // block's pane open; its row keeps its key under the new name, and the
-    // place and the shown host, kept by the host's key, needed nothing.
     try rig.until(.{ .host_named = "two-b" });
     try testing.expect(rig.hostNamed("two-b").? == h and rig.hostNamed("two") == null);
     try testing.expectEqual(ups, h.link.line.stats.ups.load(.monotonic));
@@ -2990,7 +3217,6 @@ test "Edit Host… saves a host's name, address and icon on the server and keeps
     win.refresh();
     try testing.expectEqualStrings("two-b", rows.find(win.listed, row_key).?.title);
     try testing.expect(win.place.isShown(h.key, sid) and win.shownHost().? == h);
-    // Renamed back the same way, and waited for: the suite's others use it.
     _ = own.callWith("hosts.put", .{ .host = .{ .id = h.listed_id, .label = "two", .endpoints = .{two} } }, .none);
     try rig.until(.{ .host_named = "two" });
 }
@@ -3354,26 +3580,19 @@ test "Settings › Remote Hosts lists the hosts in the sidebar's order with each
     try rig.until(.{ .host_up = two });
     try testing.expect(test_rig.find(rowNamed(page, two.listed_id).?.widget, .{ .button = "Connect" }) == null);
 
-    // Dragging two's handle onto aaa's upper half puts two first, in the
-    // sidebar as in the page; prefs keep it.
     ra = rowNamed(page, aaa.listed_id).?;
     rt = rowNamed(page, two.listed_id).?;
     const handle = test_rig.find(rt.widget, .{ .class = "dim-label" }).?;
     try pointer.hover(handle);
     try pointer.press();
-    // A tick keeps the frame clock running, which delivers the motion.
     const tick = c.gtk_widget_add_tick_callback(s.window, @ptrCast(&test_pointer.keepTicking), null, null);
     defer c.gtk_widget_remove_tick_callback(s.window, tick);
     try test_pointer.spinUntil(test_pointer.Flag{ .widget = handle, .flag = c.GTK_STATE_FLAG_ACTIVE }, test_pointer.Flag.reached);
     try test_pointer.spinUntil(handle, test_pointer.dragArmed);
-    // One move past the drag threshold starts the drag, and only then does
-    // the compositor carry the pointer's motion to the rows.
     try pointer.moveTo(handle, 40, 4);
     try test_pointer.spinUntil(handle, test_pointer.dragging);
     try pointer.moveTo(ra.widget, 60, 6);
     try pointer.moveTo(ra.widget, 60, 4);
-    // The row it would land on says so while the drag is over it; the drop
-    // comes with the release.
     test_pointer.spinUntil(popover_test.RowMarked{ .row = ra.widget, .class = "nom-drop-target" }, popover_test.RowMarked.reached) catch |err| {
         try pointer.release();
         return err;
@@ -3394,8 +3613,6 @@ test "Settings › Remote Hosts lists the hosts in the sidebar's order with each
     try testing.expect(c.gtk_widget_has_css_class(ra.widget, "nom-drop-target") == 0);
     try testing.expectEqualStrings(aaa.listed_id, win.store.host_order.items.items[1]);
     try testing.expect(win.store.hosts.items[0] == rig.host() and win.store.hosts.items[1] == two and win.store.hosts.items[2] == aaa);
-    // The host that never connected has no row in the sidebar (Rex.app's
-    // rule); once it has been up it does, after "two".
     try testing.expect(win.sidebar.cells.get(rows.hostKey(aaa)) == null);
     try win.store.been_up.load(win.store.alloc, &.{aaa.listed_id});
     win.refresh();
@@ -3414,22 +3631,17 @@ test "Settings › Remote Hosts lists the hosts in the sidebar's order with each
     try expectAgentNote(rig, s, page);
 }
 
-/// A throwaway rex of the test's own, beside the launcher's: its root is a
-/// sibling of the launcher's first, its script the repo's.
 const OwnRex = struct {
     restore: bool,
     env_arg: [:0]u8,
     script: [:0]u8,
     sock: [:0]u8,
-    /// What Start Rex Server runs for it: the script's start, which exits
-    /// once the server answers.
     start: [5:null]?[*:0]const u8 = undefined,
 
     fn begin(self: *OwnRex) !void {
         const first = std.mem.span(os.getenv("NOM_GUI_TEST_REX") orelse return error.TestNoRex);
         const prefix = "unix://";
         const path = if (std.mem.startsWith(u8, first, prefix)) first[prefix.len..] else first;
-        // The launcher's is <root>/run/rex.sock.
         const root = std.fs.path.dirname(std.fs.path.dirname(path) orelse return error.TestNoRoot) orelse return error.TestNoRoot;
         const helpers = std.mem.span(os.getenv("NOM_GUI_TEST_HELPERS") orelse return error.TestNoHelpers);
         self.env_arg = try std.fmt.allocPrintSentinel(testing.allocator, "NOM_REX_ROOT={s}-own", .{root}, 0);

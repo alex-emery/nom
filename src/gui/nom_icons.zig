@@ -19,7 +19,7 @@ const Icon = struct {
 
 const icons = [_]Icon{
     .{ .file = "nom-insert-text-symbolic.svg", .svg = @embedFile("icons/nom-insert-text-symbolic.svg") },
-} ++ named("nom-program-", &programNames()) ++ named("nom-prompt-", &prompts.icons) ++ named("nom-", &.{ "split-right", "split-down", "float", "zoom", "host-add", "host-laptop", "host-failed", "host-cant-connect", "key", "command", "filter", "new-session", "unread", "read", "move-to" });
+} ++ named("nom-program-", &programNames()) ++ named("nom-prompt-", &prompts.icons) ++ named("nom-", &.{ "split-right", "split-down", "float", "zoom", "host-add", "host-laptop", "host-failed", "host-cant-connect", "key", "command", "filter", "new-session", "unread", "read", "move-to", "uploads", "move" });
 
 fn programNames() [title.icons.len][]const u8 {
     var names: [title.icons.len][]const u8 = undefined;
@@ -88,7 +88,7 @@ fn store(directory: []const u8) !void {
 
 const test_icons = @import("test_icons.zig");
 
-test "every icon the desk names for a program is in the display's icon theme once a window's style is set up" {
+test "every icon the desk names for a program, and the pane header's Uploads button and move handle, is in the display's icon theme once a window's style is set up" {
     try display_guard.requireOwnedDisplay();
     c.adw_init();
     const window = c.gtk_window_new().?;
@@ -100,5 +100,8 @@ test "every icon the desk names for a program is in the display's icon theme onc
         if (!test_icons.resolves(theme, title.icon(&.{program}))) unresolved += 1;
     };
     if (!test_icons.resolves(theme, title.icon(&.{}))) unresolved += 1;
+    for ([_][:0]const u8{ "nom-uploads-symbolic", "nom-move-symbolic" }) |name| {
+        if (!test_icons.resolves(theme, name)) unresolved += 1;
+    }
     try std.testing.expectEqual(0, unresolved);
 }

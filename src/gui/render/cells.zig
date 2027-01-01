@@ -696,11 +696,15 @@ pub fn drawViewport(painter: anytype, v: *const model.Viewport, placement: fit.F
         try painter.setClip(&clip_rect);
     };
     try drawImages(painter, v, placement, .above_text, &grid_rect, &clip_rect);
-    if (link) |span| if (span.row >= r0 and span.row < r1) {
-        const left = boxes.edge(x0, cw, span.x_start);
-        const top = boxes.edge(y0, ch, span.row);
-        try drawUnderline(painter, &pass, .single, .{ .x = left, .y = top, .w = boxes.edge(x0, cw, span.x_end) - left, .h = boxes.edge(y0, ch, span.row + 1) - top }, painter.theme.foreground);
-    };
+    if (link) |span| {
+        const last = @as(usize, span.row) + span.rows - 1;
+        for (r0..r1) |row| if (row >= span.row and row <= last) {
+            const left = boxes.edge(x0, cw, if (row == span.row) span.x_start else 0);
+            const right = boxes.edge(x0, cw, if (row == last) span.x_end else v.cols);
+            const top = boxes.edge(y0, ch, row);
+            try drawUnderline(painter, &pass, .single, .{ .x = left, .y = top, .w = right - left, .h = boxes.edge(y0, ch, row + 1) - top }, painter.theme.foreground);
+        };
+    }
     // Find's matches in view, outlined in the palette's yellow.
     if (v.find) |*found| for (found.visible()) |sp| if (sp.y >= r0 and sp.y < r1) {
         const left = boxes.edge(x0, cw, sp.x_start);
@@ -753,7 +757,7 @@ fn drawPreedit(painter: anytype, pass: *const GlyphPass, row: usize, preedit: pa
     try fillCursor(painter, pass.cursor, boxes.edge(pass.x0, pass.cw, preedit.cursor), y + pass.cursor_top, stroke(painter, pass.cursor.thickness.px()), pass.cursor_h, color);
 }
 
-test "while bold is bright, bold text in colours 0-7 is drawn in 8-15, its letter and its reverse-video background alike, faint text is raised by Improve Text Contrast and then drawn halfway to what is behind it, an underline is drawn under the letters in its own colour, raised alike, cell to cell with no gap, where the font puts it, as are the composing text's and a link's, hidden text has no lines, and a branch drawing character fills its cell from the atlas at the font's line weight, with ligatures or without, the frame begun again as the atlas runs out, and a box line is the font's line weight at the pane's scale, at least 1 px" {
+test "while bold is bright, bold text in colours 0-7 is drawn in 8-15, its letter and its reverse-video background alike, faint text is raised by Improve Text Contrast and then drawn halfway to what is behind it, an underline is drawn under the letters in its own colour, raised alike, cell to cell with no gap, where the font puts it, as are the composing text's and a link's on each row it covers, hidden text has no lines, and a branch drawing character fills its cell from the atlas at the font's line weight, with ligatures or without, the frame begun again as the atlas runs out, and a box line is the font's line weight at the pane's scale, at least 1 px" {
     var painting: test_render.Painting = undefined;
     try painting.open(std.testing.allocator);
     defer painting.close();
@@ -888,6 +892,21 @@ test "while bold is bright, bold text in colours 0-7 is drawn in 8-15, its lette
     painting.preedit = null;
     painting.link = .{ .row = 0, .x_start = 0, .x_end = 2 };
     try test_render.expectOneFill(try painting.frame(&composing, 1, .{}), 0x123456, .{ 0, under[0], @floatFromInt(2 * m.cell_w), under[1] });
+    var tall: [6]model.Cell = @splat(test_render.testCell(' ', .default));
+    painting.link = .{ .row = 0, .x_start = 1, .x_end = 1, .rows = 3 };
+    const wrapped = try painting.frame(&.{ .cols = 2, .rows = 3, .buffer_cells = &tall, .cursor_visible = false }, 1, .{});
+    for ([_]struct { col: u16, row: u16, lined: bool }{
+        .{ .col = 0, .row = 0, .lined = false },
+        .{ .col = 1, .row = 0, .lined = true },
+        .{ .col = 0, .row = 1, .lined = true },
+        .{ .col = 1, .row = 1, .lined = true },
+        .{ .col = 0, .row = 2, .lined = true },
+        .{ .col = 1, .row = 2, .lined = false },
+    }) |case| {
+        const x: f32 = @floatFromInt(case.col * m.cell_w);
+        const y: f32 = @floatFromInt(case.row * m.cell_h);
+        try std.testing.expectEqual(case.lined, test_render.filled(wrapped, 0x123456, x, y + under[0]));
+    }
     painting.link = null;
     painting.text_colors = .{};
 

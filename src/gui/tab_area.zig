@@ -1,4 +1,4 @@
-//! The tab area: a tab's panes, their headers and split handles, placed from desk's layout, sliding to their new places when it changes and following a divider's drag; Toggle Sidebar on the pane that carries it; a float's drag; a pane carried over the others by its handle or with Alt, its label and the zone it would land in; the minimized floats' chips; a divider's grip, which the sidebar's edge shares.
+//! The tab area: a tab's panes, their headers and split handles, placed from desk's layout, sliding to their new places when it changes and following a divider's drag; Toggle Sidebar on the pane that carries it; a float's drag; a pane carried over the others by its title or with Alt, its label and the zone it would land in; the minimized floats' chips; a divider's grip, which the sidebar's edge shares.
 const std = @import("std");
 const g = @import("gobject.zig");
 const c = g.c;
@@ -132,20 +132,17 @@ pub const Frame = struct {
         return if (c.gtk_widget_get_parent(self.reveal) == self.col) .above else .over;
     }
 
-    fn left(_: *c.GtkEventControllerMotion, data: ?*anyopaque) callconv(.c) void {
-        const self: *Frame = @ptrCast(@alignCast(data));
+    fn left(self: *Frame) void {
         if (!self.peek) return;
         self.peek = false;
         self.area.settleHeader(self);
     }
 
-    fn allowed(_: *c.GtkButton, data: ?*anyopaque) callconv(.c) void {
-        const self: *Frame = @ptrCast(@alignCast(data));
+    fn allowed(self: *Frame) void {
         self.area.calls.clip(self.area.calls.ctx, self.block, true);
     }
 
-    fn denied(_: *c.GtkButton, data: ?*anyopaque) callconv(.c) void {
-        const self: *Frame = @ptrCast(@alignCast(data));
+    fn denied(self: *Frame) void {
         self.area.calls.clip(self.area.calls.ctx, self.block, false);
     }
 
@@ -159,11 +156,9 @@ pub const Frame = struct {
             return;
         };
         const label = self.stats orelse made: {
-            const l = c.gtk_label_new(null).?;
-            c.gtk_widget_add_css_class(l, "nom-pane-stats");
+            const l = g.label("", "nom-pane-stats", 0);
             c.gtk_widget_set_halign(l, c.GTK_ALIGN_END);
             c.gtk_widget_set_can_target(l, 0);
-            c.gtk_label_set_xalign(@ptrCast(l), 0);
             // Wrapped, so a pane narrower than its lines keeps them inside it.
             c.gtk_label_set_wrap(@ptrCast(l), 1);
             c.gtk_label_set_wrap_mode(@ptrCast(l), c.PANGO_WRAP_WORD_CHAR);
@@ -301,6 +296,7 @@ pub const TabArea = struct {
     /// Animation Style's duration as the revealers take it: the setting
     /// crossed with the toolkit's animations, which the window reads.
     animation_ms: u32 = 150,
+    quiet: u24 = 0,
 
     pub fn init(self: *TabArea, alloc: std.mem.Allocator, cfg: *const config.Config, calls: Calls) void {
         const overlay = c.gtk_overlay_new().?;
@@ -364,7 +360,7 @@ pub const TabArea = struct {
             c.adw_spring_animation_new(self.overlay, 0, 1, c.adw_spring_params_new(spring_damping, 1, self.stiffness()), target).?
         else
             c.adw_timed_animation_new(self.overlay, 0, 1, self.animation_ms, target).?);
-        g.connect(slide, "done", &arrived, self);
+        g.connect(slide, "done", g.bind(TabArea, TabArea.arrived), self);
         return slide;
     }
 
@@ -588,8 +584,7 @@ pub const TabArea = struct {
         self.top = null;
     }
 
-    fn arrived(_: *c.AdwAnimation, data: ?*anyopaque) callconv(.c) void {
-        const self: *TabArea = @ptrCast(@alignCast(data));
+    fn arrived(self: *TabArea) void {
         for (self.frames.values()) |f| f.travel.from = null;
         for (self.handles.items) |h| h.travel.from = null;
         self.top = null;
@@ -649,10 +644,11 @@ pub const TabArea = struct {
         }
         self.settleHeader(f);
         var buf: title.Buf = undefined;
+        var dir_buf: title.Buf = undefined;
         const facts = host.factsOf(id);
-        f.header.set(title.pane(placed.block, facts, prefer_generated, &buf), title.paneIcon(facts));
+        f.header.set(title.pane(placed.block, facts, prefer_generated, &buf, &dir_buf), title.paneIcon(facts));
         var buttons: [actions.max_buttons]actions.Button = undefined;
-        f.header.setButtons(actions.paneButtons(&buttons, .{ .floating = placed.floating, .zoomed = placed.zoomed }));
+        f.header.setButtons(actions.paneButtons(&buttons, .{ .floating = placed.floating, .zoomed = placed.zoomed, .lone = placed.lone }));
         f.header.setMovable(!placed.floating);
     }
 
@@ -660,9 +656,11 @@ pub const TabArea = struct {
         const f: *Frame = @ptrCast(@alignCast(data));
         const self = f.area;
         const pressed = c.gtk_widget_pick(f.root, x, y, c.GTK_PICK_DEFAULT) orelse return refuse(gesture);
-        if (!layout.movable(f.rect) or (pressed != f.header.handle and !carryChord(gesture))) return refuse(gesture);
+        const title_pill = f.header.title_pill;
+        const titled = pressed == title_pill or c.gtk_widget_is_ancestor(pressed, title_pill) != 0;
+        if (!layout.movable(f.rect) or (!titled and !carryChord(gesture))) return refuse(gesture);
         const at = g.pointIn(f.root, .{ x, y }, self.overlay) orelse return refuse(gesture);
-        self.carrying = .{ .block = f.block, .grip = g.ref(pressed), .from = at, .at = at };
+        self.carrying = .{ .block = f.block, .grip = g.ref(if (titled) title_pill else pressed), .from = at, .at = at };
     }
 
     fn carryUpdate(gesture: *c.GtkGestureDrag, dx: f64, dy: f64, data: ?*anyopaque) callconv(.c) void {
@@ -685,6 +683,7 @@ pub const TabArea = struct {
         const icon = c.gtk_image_get_icon_name(@ptrCast(f.header.icon));
         g.setIcon(self.label.icon, if (icon != null) std.mem.span(icon) else "");
         g.setText(self.label.text, std.mem.span(c.gtk_label_get_text(@ptrCast(f.header.label))));
+        c.gtk_label_set_attributes(@ptrCast(self.label.text), c.gtk_label_get_attributes(@ptrCast(f.header.label)));
         c.gtk_widget_set_visible(self.label.box, 1);
     }
 
@@ -725,8 +724,7 @@ pub const TabArea = struct {
         if (held.over) |over| self.calls.drop(self.calls.ctx, held.block, over.anchor, over.side);
     }
 
-    fn carryCancelled(_: *c.GtkGesture, _: ?*c.GdkEventSequence, data: ?*anyopaque) callconv(.c) void {
-        const f: *Frame = @ptrCast(@alignCast(data));
+    fn carryCancelled(f: *Frame) void {
         _ = f.area.cancelCarry();
     }
 
@@ -762,19 +760,20 @@ pub const TabArea = struct {
         c.gtk_revealer_set_transition_type(@ptrCast(reveal), c.GTK_REVEALER_TRANSITION_TYPE_SLIDE_DOWN);
         f.* = .{ .area = self, .block = id, .root = root, .body = body, .col = col, .reveal = reveal };
         f.header.init(self.calls.header, id);
+        f.header.quiet = self.quiet;
         c.gtk_revealer_set_child(@ptrCast(reveal), f.header.root);
         c.gtk_revealer_set_reveal_child(@ptrCast(reveal), 1);
         c.gtk_box_append(@ptrCast(col), reveal);
         const motion = c.gtk_event_controller_motion_new().?;
         g.connect(motion, "motion", &Frame.moved, f);
-        g.connect(motion, "leave", &Frame.left, f);
+        g.connect(motion, "leave", g.bind(Frame, Frame.left), f);
         c.gtk_widget_add_controller(root, motion);
         const mover = c.gtk_gesture_drag_new().?;
         c.gtk_event_controller_set_propagation_phase(@ptrCast(mover), c.GTK_PHASE_CAPTURE);
         g.connect(mover, "drag-begin", &carryBegin, f);
         g.connect(mover, "drag-update", &carryUpdate, f);
         g.connect(mover, "drag-end", &carryEnd, f);
-        g.connect(mover, "cancel", &carryCancelled, f);
+        g.connect(mover, "cancel", g.bind3(Frame, carryCancelled), f);
         c.gtk_widget_add_controller(root, @ptrCast(mover));
         const press = c.gtk_gesture_click_new().?;
         g.connect(press, "pressed", &besideBody, f);
@@ -908,7 +907,7 @@ pub const TabArea = struct {
             const is = focused != null and focused.?.eql(f.block);
             if (is != f.focused) {
                 f.focused = is;
-                f.header.focused = is;
+                f.header.setFocused(is);
                 g.setClass(f.root, "nom-pane-focused", is);
             }
         }
@@ -920,6 +919,11 @@ pub const TabArea = struct {
             self.settleHeader(f);
         };
         self.grab();
+    }
+
+    pub fn recolor(self: *TabArea, quiet: u24) void {
+        self.quiet = quiet;
+        for (self.frames.values()) |f| f.header.recolor(quiet);
     }
 
     pub fn look(self: *TabArea, animation_ms: u32) void {
@@ -959,12 +963,12 @@ pub const TabArea = struct {
         c.gtk_box_append(@ptrCast(bar), label);
         const deny = c.gtk_button_new_with_label("Deny").?;
         c.gtk_widget_set_focus_on_click(deny, 0);
-        g.connect(deny, "clicked", &Frame.denied, f);
+        g.connect(deny, "clicked", g.bind(Frame, Frame.denied), f);
         c.gtk_box_append(@ptrCast(bar), deny);
         const allow = c.gtk_button_new_with_label("Allow").?;
         c.gtk_widget_set_focus_on_click(allow, 0);
         c.gtk_widget_add_css_class(allow, "suggested-action");
-        g.connect(allow, "clicked", &Frame.allowed, f);
+        g.connect(allow, "clicked", g.bind(Frame, Frame.allowed), f);
         c.gtk_box_append(@ptrCast(bar), allow);
         c.gtk_box_prepend(@ptrCast(corner), bar);
         f.ask = bar;

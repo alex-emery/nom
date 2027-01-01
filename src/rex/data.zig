@@ -142,10 +142,9 @@ pub const Decoder = struct {
         self.prefix_len = buildPrefix(&self.prefix_buf, nonce);
     }
 
-    pub fn resumed(self: *Decoder, welcome: Welcome) error{ NotStarted, NonceMismatch, ResumeMidSnapshot }!void {
+    pub fn resumed(self: *Decoder, welcome: Welcome) error{ NotStarted, NonceMismatch }!void {
         const nonce = self.nonce orelse return error.NotStarted;
         if (welcome.nonce != nonce) return error.NonceMismatch;
-        if (self.phase == .snapshot) return error.ResumeMidSnapshot;
     }
 
     pub fn feed(self: *Decoder, message: []const u8) ![]const StreamData {
@@ -373,7 +372,6 @@ test "data a resize sits between the live bytes around it with the owner it was 
     try testing.expectEqual(@as(?api.ClientId, null), events[1].geometry.owner);
     try testing.expectEqualStrings(" after", events[2].live);
 
-    // A resize with no cell size says nothing about it, so it stays 0.
     const cells_only = try test_data.apc(a, test_data.test_nonce, "{\"type\":\"resize\",\"cols\":9,\"rows\":9}");
     defer a.free(cells_only);
     const no_cells = try decoder.feed(cells_only);
@@ -391,8 +389,6 @@ test "data a resize sits between the live bytes around it with the owner it was 
     try testing.expectEqual(@as(u32, 0), bad_cells[0].geometry.cell_width_px);
     try testing.expectEqual(@as(u32, 0), bad_cells[0].geometry.cell_height_px);
 
-    // The owner's default colours: nom draws in its own theme, so the
-    // bytes on both sides arrive and nothing else does.
     const theme = try test_data.apc(a, test_data.test_nonce, "{\"type\":\"theme\",\"foreground\":\"#d6deeb\",\"palette\":[\"1=#00ff00\"],\"scheme\":\"dark\"}");
     defer a.free(theme);
     const exited = try test_data.apc(a, test_data.test_nonce, "{\"type\":\"child_exited\",\"exit_code\":3}");

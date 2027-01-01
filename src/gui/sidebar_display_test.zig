@@ -1449,11 +1449,11 @@ test "Alt held on a real window lights the digits of the sidebar's tabs or the t
 
     const resting_row = c.gtk_list_box_get_row_at_index(@ptrCast(list), window_head_rows).?;
     try pointer.hover(@ptrCast(resting_row));
-    try testing.expect(std.meta.eql(win.hover.on(), first_key));
+    try testing.expect(std.meta.eql(win.hover.on(), .{ .row = first_key }));
     const session = fx.store.hosts.items[0].views.get(api.testId(api.SessionId, 1)).?.held.?;
     session.view.windows = session.view.windows.?[1..];
     win.refresh();
-    try testing.expectEqual(@as(?rows.Key, null), win.hover.on());
+    try testing.expect(win.hover.on() == null);
 
     // The keyboard outlives the window: its watch goes with the window.
     c.gtk_window_destroy(@ptrCast(win.window));
@@ -1548,11 +1548,6 @@ test "the sidebar's frame: its edge, in the gap at the panes' left with no tint,
     win.sidebar.setWidth(300);
     try test_pointer.spinUntil(WidthIs{ .win = win, .want = 300 }, WidthIs.reached);
     const ridge: f32 = 305;
-    const PaletteShut = struct {
-        fn reached(w: *Window) bool {
-            return !w.palette.open;
-        }
-    };
     const Unmapped = struct {
         fn reached(w: *c.GtkWidget) bool {
             return c.gtk_widget_get_mapped(w) == 0;
@@ -1568,9 +1563,8 @@ test "the sidebar's frame: its edge, in the gap at the panes' left with no tint,
     try pointer.moveTo(win.window, ridge, row_at.origin.y + row_at.size.height / 2);
     try pointer.press();
     try pointer.release();
-    try test_pointer.spinUntil(win, PaletteShut.reached);
-    try testing.expectEqual(@as(u16, 300), win.sidebar.width());
     try test_pointer.spinUntil(win.palette.root, Unmapped.reached);
+    try testing.expectEqual(@as(u16, 300), win.sidebar.width());
 
     const text: *c.GtkWidget = @ptrCast(@alignCast(c.gtk_editable_get_delegate(@ptrCast(win.sidebar.filter)).?));
     const text_start = (try test_rig.boundsIn(text, win.window)).origin.x - (try test_rig.boundsIn(win.sidebar.filter, win.window)).origin.x;

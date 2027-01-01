@@ -1,4 +1,4 @@
-//! The popovers' window tests on the launcher's throwaway rex: the close x on a hovered tab row closes a tab with no program status at once and asks first, beside the row, for a blocked one; a close from the row of a session never shown can be undone, Undo Close goes to the newest close's host, and on to the next when rex has none left there, and a close whose attach fails says so; closing a session's last tab or pane ends it, and one another client emptied stays; exit typed in the last tab ends the session, and the session shown before it shows; Close Session asks beside its heading, and Close Other Tabs beside the shown tab's; Close Tab asks over the pane while the tab's row is scrolled out of view; Close Other Tabs and Close Other Panes keep the shown tab and the focused pane; Close Pane's chord asks over a pane whose program just finished; Escape keeps and gives the keys back, → shows and Enter closes; a close another client performs never asks, and one naming an unfocused pane closes that pane; a session heading's ⊕ and chevron open a tab in it and fold it, never activating the row; a tab row's menu, its items pressed by the real pointer and each with its icon, mutes, marks unread and moves the tab, a heading's moves the session, a click or Return on a heading folds and unfolds its tabs and shows no session, and the palette's collapse, mute and New Session on Host… act; the hover card opens after its delay with the tab's panes and records, moves at once to the next row, takes no keys, and a question, a wheel, a press or a key dismisses it.
+//! The popovers' window tests on the launcher's throwaway rex: the close x on a hovered tab row closes a tab with no program status at once and asks first, beside the row, for a blocked one; a close from the row of a session never shown can be undone, Undo Close goes to the newest close's host, and on to the next when rex has none left there, and a close whose attach fails says so; closing a session's last tab or pane ends it, and one another client emptied stays; exit typed in the last tab ends the session, and the session shown before it shows; Close Session asks beside its heading, and Close Other Tabs beside the shown tab's; Close Tab asks over the pane while the tab's row is scrolled out of view; Close Other Tabs and Close Other Panes keep the shown tab and the focused pane; Close Pane's chord asks over a pane whose program just finished; Escape keeps and gives the keys back, → shows and Enter closes; a close another client performs never asks, and one naming an unfocused pane closes that pane; a session heading's ⊕ and chevron open a tab in it and fold it, never activating the row; a tab row's menu, its items pressed by the real pointer and each with its icon, mutes, marks unread and moves the tab, a heading's moves the session, a click or Return on a heading folds and unfolds its tabs and shows no session, and the palette's collapse, mute and New Session on Host… act; the hover card opens after its delay with the tab's panes and records, moves at once to the next row, takes no keys, and a question, a wheel, a press or a key dismisses it; on a pane's title it opens under the title, or above it at the screen's bottom, with that pane alone, and closes with its pane.
 const std = @import("std");
 const c = @import("gobject.zig").c;
 const os = @import("../os.zig");
@@ -18,7 +18,6 @@ const holdsKeyboard = @import("connection_display_test.zig").holdsKeyboard;
 const Rig = test_rig.Rig;
 const Block = test_rig.Block;
 const Window = @import("window.zig").Window;
-const TerminalWidget = @import("terminal_widget.zig").TerminalWidget;
 
 const testing = std.testing;
 
@@ -680,7 +679,6 @@ const TabOrder = struct {
     }
 };
 
-/// The host's sessions hold `want` side by side, in this order.
 const SessionOrder = struct {
     rig: *Rig,
     want: []const api.SessionId,
@@ -726,7 +724,6 @@ pub fn openRowMenu(rig: *Rig, pointer: test_pointer.Pointer, key: rows.Key) !voi
     try test_rig.expectIconsShown(win);
 }
 
-/// The open menu's top left corner is where `Pointer.rightClick` pressed.
 fn expectMenuAtPress(win: *Window, on: *c.GtkWidget) !void {
     try test_rig.framesPainted(win.window);
     const pressed = try test_pointer.pointInWindow(win.window, on, @floatFromInt(@divFloor(c.gtk_widget_get_width(on), 2)), @floatFromInt(@divFloor(c.gtk_widget_get_height(on), 2)));
@@ -867,7 +864,7 @@ pub fn pressFold(rig: *Rig, pointer: test_pointer.Pointer, key: rows.Key, chevro
     try pointer.click(target);
 }
 
-test "a tab row's menu stays while another client splits the shown pane and gives the keys to the pane focused by then, and a pane's menu resets its terminal and goes with its pane, the rest of the typing reaching no pane until a press on its header; a tab row's menu mutes it, marks it unread, moves it down, into the shown tab, from another session too, and to another session, which keeps the person in the tab they're in, moved or not, refused too, and in a tab with the keyboard when the pane, the tab or that session closes on the way, the typing and Close meanwhile reaching no other pane nor the window, with Move Tab Up greyed on the first, Move into Current Tab left out on the shown tab and on another host's, and an icon before each item's words; a session heading's moves a session not shown; a click or Return on a session heading folds and unfolds its tabs and shows no session, each of a quick run of clicks toggling it once, none after a press that became a drag, and none in Activity; the palette's collapse and mute act on the shown session and tab, and New Session on Host… picks a host" {
+test "a tab row's menu stays while another client splits the shown pane and gives the keys to the pane focused by then, and a pane's menu resets its terminal and goes with its pane, what is typed next reaching the pane focused by then; a tab row's menu mutes it, marks it unread, moves it down, into the shown tab, from another session too, and to another session, which keeps the person in the tab they're in, moved or not, refused too, and in a tab with the keyboard when the pane, the tab or that session closes on the way, the typing and Close meanwhile reaching no other pane nor the window, with Move Tab Up greyed on the first, Move into Current Tab left out on the shown tab and on another host's, and an icon before each item's words; a session heading's moves a session not shown; a click or Return on a session heading folds and unfolds its tabs and shows no session, each of a quick run of clicks toggling it once, none after a press that became a drag, and none in Activity; the palette's collapse and mute act on the shown session and tab, and New Session on Host… picks a host" {
     const rig = try Rig.openWith("", .{ .keyboard = true, .fresh_prefs = true });
     defer rig.close();
     const keyboard = rig.keyboard();
@@ -911,7 +908,8 @@ test "a tab row's menu stays while another client splits the shown pane and give
     try test_rig.expectIconsShown(win);
     try beside.closeBeside(rig, split, a3.block);
     try rig.until(.{ .popover = .{ .win = win, .kind = .menu, .open = false } });
-    try restReachesNoPane(rig, pointer, rig.findPane(a3.session, a3.block, false).?, win.tabs.frames.get(a3.block).?.header.button);
+    try keyboard.typeText("vw");
+    try rig.until(.{ .drawn_has = .{ .term = rig.findPane(a3.session, a3.block, false).?, .needle = "vw" } });
     try pickFromRow(rig, pointer, tabKey(a1.tab), "Mute Tab");
     try test_pointer.spinUntil(EndIs{ .win = win, .key = tabKey(a1.tab), .want = "muted" }, EndIs.reached);
     try pickFromRow(rig, pointer, tabKey(a1.tab), "Mark as Unread");
@@ -1179,19 +1177,6 @@ fn keysLetGo(win: *Window) bool {
     return win.passed.count() == 0;
 }
 
-fn restReachesNoPane(rig: *Rig, pointer: test_pointer.Pointer, shown: *TerminalWidget, clicked: *c.GtkWidget) !void {
-    const win = rig.win.?;
-    const keyboard = rig.keyboard();
-    try keyboard.typeText("xj");
-    try keyboard.press("return");
-    try test_pointer.spinUntil(win, test_rig.typingRested);
-    try test_rig.expectKeyboardNowhere(win);
-    try pointer.click(clicked);
-    try keyboard.typeText("vw");
-    try rig.until(.{ .drawn_has = .{ .term = shown, .needle = "vw" } });
-    try testing.expect(!test_rig.drawnHas(shown, "xj"));
-}
-
 const CloseSent = struct {
     rig: *Rig,
     from: u64,
@@ -1200,7 +1185,7 @@ const CloseSent = struct {
     }
 };
 
-test "Close Pane right after a click on another pane, before rex answers the click, closes the pane clicked and gives the pane left the keyboard, an open box keeping it, and a New Tab after it gets what is typed; Close Pane's chord on a pane whose program just finished asks over the pane, at 0.3 of its height; the question stays while another client splits the pane, Escape keeps the pane and gives the keys to the one focused by then, the chord at once after a click asks over the pane clicked, keys an agent sends to no named pane go to the view's while another has the keyboard, the chord asks again, and a question whose pane another client closes goes, the rest of the typing reaching no pane; Enter closes it" {
+test "Close Pane right after a click on another pane, before rex answers the click, closes the pane clicked and gives the pane left the keyboard, an open box keeping it, and a New Tab after it gets what is typed; Close Pane's chord on a pane whose program just finished asks over the pane, at 0.3 of its height; the question stays while another client splits the pane, Escape keeps the pane and gives the keys to the one focused by then, the chord at once after a click asks over the pane clicked, keys an agent sends to no named pane go to the view's while another has the keyboard, the chord asks again, and a question whose pane another client closes goes, what is typed next reaching the pane left; Enter closes it" {
     const rig = try Rig.openWith("", .{ .keyboard = true, .fresh_prefs = true });
     defer rig.close();
     const keyboard = rig.keyboard();
@@ -1302,7 +1287,8 @@ test "Close Pane right after a click on another pane, before rex answers the cli
     try beside.closeBeside(rig, split, pane.block);
     try closedAsk(rig);
     const kept = rig.findPane(pane.session, pane.block, false).?;
-    try restReachesNoPane(rig, pointer, kept, kept.area);
+    try keyboard.typeText("vw");
+    try rig.until(.{ .drawn_has = .{ .term = kept, .needle = "vw" } });
 
     try keyboard.press("ctrl+shift+w");
     try rig.until(.{ .popover = .{ .win = win, .kind = .ask, .open = true } });
@@ -1356,6 +1342,15 @@ fn coldCardFades(win: *Window, pointer: test_pointer.Pointer, row: *c.GtkWidget,
     return test_rig.fadesIn(win.popovers.card);
 }
 
+fn showTitleCard(rig: *Rig, pointer: test_pointer.Pointer, pill: *c.GtkWidget) !void {
+    const win = rig.win.?;
+    try pointer.moveOff();
+    try pointer.hover(pill);
+    test_rig.clock_ms += 500;
+    win.hoverTick();
+    try rig.until(.{ .popover = .{ .win = win, .kind = .card, .open = true } });
+}
+
 fn reshow(rig: *Rig, pointer: test_pointer.Pointer, row: *c.GtkWidget, motion: *c.GtkEventController, tab: api.WindowId) !void {
     const win = rig.win.?;
     try pointer.moveOff();
@@ -1367,7 +1362,7 @@ fn reshow(rig: *Rig, pointer: test_pointer.Pointer, row: *c.GtkWidget, motion: *
     try rig.until(.{ .popover = .{ .win = win, .kind = .card, .open = true } });
 }
 
-test "a hover card opens beside a tab row 500 ms after the pointer rests on it, with the tab's panes, child records and their status; the card follows them and is built again only when it says something else, and at rest no frames are drawn; moving to another tab row shows its card at once; a question, a wheel, a press or a key dismisses it, and it never takes the keys; it fades in when it opens after the delay, not when it follows the pointer, nor with Animation Style off; rows that travel under it leave it beside the row the pointer is then on" {
+test "a hover card opens beside a tab row 500 ms after the pointer rests on it, with the tab's panes, child records and their status; the card follows them and is built again only when it says something else, and at rest no frames are drawn; moving to another tab row shows its card at once; a question, a wheel, a press or a key dismisses it, and it never takes the keys; on a pane's title it opens under it, centred, above it at the screen's bottom, headed by its whole title, with that pane alone and its records, and closes with its pane; it fades in when it opens after the delay, not when it follows the pointer, nor with Animation Style off; rows that travel under it leave it beside the row the pointer is then on" {
     const rig = try Rig.openWith("", .{ .keyboard = true, .fresh_prefs = true });
     defer rig.close();
     const keyboard = rig.keyboard();
@@ -1506,6 +1501,69 @@ test "a hover card opens beside a tab row 500 ms after the pointer rests on it, 
     const shown = try first.shown(rig);
     try test_rig.waitScreen(shown, "nom-card");
     try rig.until(.{ .popover = .{ .win = win, .kind = .card, .open = false } });
+
+    const header = &win.tabs.frames.get(first.block).?.header;
+    try showTitleCard(rig, pointer, header.title_pill);
+    try testing.expectEqual(@as(c.GtkPositionType, c.GTK_POS_BOTTOM), c.gtk_popover_get_position(@ptrCast(win.popovers.card)));
+    try test_rig.framesPainted(win.popovers.card);
+    const under_pill = try test_rig.placedAt(win, win.popovers.card);
+    const pill = try test_rig.boundsIn(header.title_pill, win.window);
+    try testing.expectApproxEqAbs(pill.origin.x + pill.size.width / 2, under_pill.origin.x + under_pill.size.width / 2, 1);
+    try testing.expect(under_pill.origin.y >= pill.origin.y + pill.size.height + 4);
+    try pointer.wheel(1);
+    try rig.until(.{ .popover = .{ .win = win, .kind = .card, .open = false } });
+    test_rig.clock_ms += 500;
+    win.hoverTick();
+    try testing.expect(c.gtk_widget_get_visible(win.popovers.card) == 0);
+
+    type_(rig, first, "\x1b]2;north pier soundings and tide tables, then the second survey of the lighthouse and the long breakwater, the slipway, the old harbour wall and every mooring between them\x07\r");
+    try showTitleCard(rig, pointer, header.title_pill);
+    try test_pointer.spinUntil(CardSays{ .win = win, .want = "breakwater" }, CardSays.reached);
+    try test_rig.framesPainted(win.popovers.card);
+    const heading = test_rig.find(c.gtk_popover_get_child(@ptrCast(win.popovers.card)).?, .{ .class = "nom-card-title" }).?;
+    try testing.expectEqual(@as(c_int, 0), c.pango_layout_is_ellipsized(c.gtk_label_get_layout(@ptrCast(heading))));
+    type_(rig, first, "\x1b]2;\x07\r");
+    try test_pointer.spinUntil(CardSays{ .win = win, .want = "cat ~" }, CardSays.reached);
+    try pointer.moveOff();
+
+    win.run(.{ .action = .split_right });
+    try test_pointer.spinUntil(test_rig.Focus{ .win = win, .block = first.block, .is = false }, test_rig.Focus.reached);
+    const split = win.tabs.focused.?;
+    try rig.until(.{ .pane_drawn = .{ .rig = rig, .block = split } });
+    try showTitleCard(rig, pointer, win.tabs.frames.get(first.block).?.header.title_pill);
+    try testing.expect(std.mem.endsWith(u8, cardText(win, &buf), "+4 more\n"));
+
+    try showTitleCard(rig, pointer, win.tabs.frames.get(split).?.header.title_pill);
+    _ = rig.host().callWith("block.close", .{ .session_id = first.session, .block_id = split }, .none);
+    try rig.until(.{ .popover = .{ .win = win, .kind = .card, .open = false } });
+    try test_pointer.spinUntil(test_rig.Focus{ .win = win, .block = first.block }, test_rig.Focus.reached);
+
+    win.run(.{ .action = .split_up });
+    try test_pointer.spinUntil(test_rig.Focus{ .win = win, .block = first.block, .is = false }, test_rig.Focus.reached);
+    const above_it = win.tabs.focused.?;
+    try rig.until(.{ .pane_drawn = .{ .rig = rig, .block = above_it } });
+    const low = &win.tabs.frames.get(first.block).?.header;
+    c.gtk_window_set_default_size(@ptrCast(win.window), c.gtk_widget_get_width(win.window), 780);
+    _ = rig.host().callWith("session.resize_pane", .{ .session_id = first.session, .direction = "vertical", .before_block_id = above_it, .after_block_id = first.block, .ratio = 0.85 }, .none);
+    const Low = struct {
+        win: *Window,
+        block: api.BlockId,
+        fn reached(s: @This()) bool {
+            const f = s.win.tabs.frames.get(s.block) orelse return false;
+            const at = test_rig.boundsIn(f.root, s.win.window) catch return false;
+            return at.origin.y > 580;
+        }
+    };
+    try test_pointer.spinUntil(Low{ .win = win, .block = first.block }, Low.reached);
+    try test_rig.framesRest(win);
+    try showTitleCard(rig, pointer, low.title_pill);
+    try test_rig.framesPainted(win.popovers.card);
+    const over_pill = try test_rig.placedAt(win, win.popovers.card);
+    const low_pill = try test_rig.boundsIn(low.title_pill, win.window);
+    try testing.expect(over_pill.origin.y + over_pill.size.height <= low_pill.origin.y);
+    _ = rig.host().callWith("block.close", .{ .session_id = first.session, .block_id = above_it }, .none);
+    try test_pointer.spinUntil(test_rig.Focus{ .win = win, .block = first.block }, test_rig.Focus.reached);
+    try pointer.moveOff();
 
     c.gtk_toggle_button_set_active(@ptrCast(win.sidebar.activity), 1);
     const item = win.sidebar.cells.get(itemKey(first.block)) orelse return error.TestNoRow;

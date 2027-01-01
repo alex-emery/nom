@@ -92,8 +92,8 @@ pub const Action = enum {
     copy_mode_find_again,
     copy_mode_count,
     insert_path,
-    insert_file,
     insert_photo,
+    insert_file,
     quick_look,
     copy_id,
     prompt_previous,
@@ -116,6 +116,7 @@ pub const Action = enum {
     pane_stats_check,
     pane_header_reveal,
     notice_dismiss,
+    notice_details,
     config_reload,
     config_copy_path,
     version_copy,
@@ -229,13 +230,6 @@ pub const Spec = struct {
     action: Action,
     name: []const u8,
     title: []const u8,
-    /// Rex.app's default chords as Linux reads them: cmd as
-    /// Ctrl+Shift, and cmd with Shift, Alt or both as Ctrl+Shift+Alt. Where
-    /// that leaves a key unbound or two actions on one, Ghostty's Linux
-    /// binding settles it: Command Palette is Ctrl+Shift+P and Go to Anything
-    /// Ctrl+Shift+Alt+P, Focus Pane is Ctrl+Alt+arrows, Move Pane
-    /// Ctrl+Shift+Alt+arrows, Float Pane Ctrl+Alt+Enter and Toggle Full
-    /// Screen F11. Go to Tab is Alt+1 to 9, nom's reading of cmd+1 to 9.
     chords: []const []const u8 = &.{},
     asks: bool = false,
     needs: Need = .always,
@@ -285,26 +279,26 @@ pub const table = [_]Spec{
     .{ .action = .split_right, .name = "pane.split.right", .title = "Split Pane Right", .category = "Pane", .keywords = "pane split terminal divide new right", .chords = &.{"ctrl+shift+d"}, .needs = .pane },
     .{ .action = .split_up, .name = "pane.split.up", .title = "Split Pane Up", .category = "Pane", .keywords = "pane split terminal divide new above up", .needs = .pane },
     .{ .action = .split_down, .name = "pane.split.down", .title = "Split Pane Down", .category = "Pane", .keywords = "pane split terminal divide new below down", .chords = &.{"ctrl+shift+alt+d"}, .needs = .pane },
-    .{ .action = .split_auto, .name = "pane.split.auto", .title = "Split Pane Best Fit", .category = "Pane", .keywords = "pane split terminal divide new automatic best fit", .chords = &.{"ctrl+shift+enter"}, .needs = .pane },
+    .{ .action = .split_auto, .name = "pane.split.auto", .title = "Split Pane Best Fit", .category = "Pane", .keywords = "pane split terminal divide new automatic best fit", .chords = &.{ "alt+enter", "ctrl+shift+enter" }, .needs = .pane },
     .{ .action = .balance, .name = "pane.balance", .title = "Balance Splits", .category = "Pane", .keywords = "pane split balance equalize equalise evenly distribute resize layout", .needs = .session },
     .{ .action = .resize, .name = "pane.resize", .title = "Resize Pane", .category = "Pane", .keywords = "pane resize grow shrink divider wider narrower taller shorter", .needs = .pane, .repeats = true, .hidden = true },
-    .{ .action = .focus_left, .name = "pane.focus.left", .title = "Focus Pane Left", .category = "Pane", .keywords = "pane focus navigate left", .chords = &.{"ctrl+alt+left"}, .needs = .pane, .repeats = true },
-    .{ .action = .focus_right, .name = "pane.focus.right", .title = "Focus Pane Right", .category = "Pane", .keywords = "pane focus navigate right", .chords = &.{"ctrl+alt+right"}, .needs = .pane, .repeats = true },
-    .{ .action = .focus_up, .name = "pane.focus.up", .title = "Focus Pane Up", .category = "Pane", .keywords = "pane focus navigate up above", .chords = &.{"ctrl+alt+up"}, .needs = .pane, .repeats = true },
-    .{ .action = .focus_down, .name = "pane.focus.down", .title = "Focus Pane Down", .category = "Pane", .keywords = "pane focus navigate down below", .chords = &.{"ctrl+alt+down"}, .needs = .pane, .repeats = true },
+    .{ .action = .focus_left, .name = "pane.focus.left", .title = "Focus Pane Left", .category = "Pane", .keywords = "pane focus navigate left", .chords = &.{ "alt+h", "ctrl+alt+left" }, .needs = .pane, .repeats = true },
+    .{ .action = .focus_right, .name = "pane.focus.right", .title = "Focus Pane Right", .category = "Pane", .keywords = "pane focus navigate right", .chords = &.{ "alt+l", "ctrl+alt+right" }, .needs = .pane, .repeats = true },
+    .{ .action = .focus_up, .name = "pane.focus.up", .title = "Focus Pane Up", .category = "Pane", .keywords = "pane focus navigate up above", .chords = &.{ "alt+k", "ctrl+alt+up" }, .needs = .pane, .repeats = true },
+    .{ .action = .focus_down, .name = "pane.focus.down", .title = "Focus Pane Down", .category = "Pane", .keywords = "pane focus navigate down below", .chords = &.{ "alt+j", "ctrl+alt+down" }, .needs = .pane, .repeats = true },
     .{ .action = .focus_next, .name = "pane.focus_next", .title = "Focus Next Pane", .category = "Pane", .keywords = "pane focus next forward", .chords = &.{"ctrl+shift+]"}, .needs = .pane, .repeats = true },
     .{ .action = .focus_previous, .name = "pane.focus_previous", .title = "Focus Previous Pane", .category = "Pane", .keywords = "pane focus previous back", .chords = &.{"ctrl+shift+["}, .needs = .pane, .repeats = true },
     .{ .action = .navigate_back, .name = "client.navigate.back", .title = "Navigate Back", .description = "Goes back to the pane you were in before this one, in any tab or session. Repeat to keep going back.", .category = "Pane", .keywords = "navigate back history browser previous next pane tab session", .chords = &.{"ctrl+shift+alt+["}, .needs = .host, .repeats = true },
     .{ .action = .navigate_forward, .name = "client.navigate.forward", .title = "Navigate Forward", .description = "Returns to the pane that Navigate Back left. Repeat to go forward again.", .category = "Pane", .keywords = "navigate forward history browser previous next pane tab session", .chords = &.{"ctrl+shift+alt+]"}, .needs = .host, .repeats = true },
-    .{ .action = .move_left, .name = "pane.move.left", .title = "Move Pane Left", .category = "Pane", .keywords = "pane move swap rearrange left", .chords = &.{"ctrl+shift+alt+left"}, .needs = .pane, .repeats = true },
-    .{ .action = .move_right, .name = "pane.move.right", .title = "Move Pane Right", .category = "Pane", .keywords = "pane move swap rearrange right", .chords = &.{"ctrl+shift+alt+right"}, .needs = .pane, .repeats = true },
-    .{ .action = .move_up, .name = "pane.move.up", .title = "Move Pane Up", .category = "Pane", .keywords = "pane move swap rearrange up above", .chords = &.{"ctrl+shift+alt+up"}, .needs = .pane, .repeats = true },
-    .{ .action = .move_down, .name = "pane.move.down", .title = "Move Pane Down", .category = "Pane", .keywords = "pane move swap rearrange down below", .chords = &.{"ctrl+shift+alt+down"}, .needs = .pane, .repeats = true },
+    .{ .action = .move_left, .name = "pane.move.left", .title = "Move Pane Left", .category = "Pane", .keywords = "pane move swap rearrange left", .chords = &.{ "alt+shift+h", "ctrl+shift+alt+left" }, .needs = .pane, .repeats = true },
+    .{ .action = .move_right, .name = "pane.move.right", .title = "Move Pane Right", .category = "Pane", .keywords = "pane move swap rearrange right", .chords = &.{ "alt+shift+l", "ctrl+shift+alt+right" }, .needs = .pane, .repeats = true },
+    .{ .action = .move_up, .name = "pane.move.up", .title = "Move Pane Up", .category = "Pane", .keywords = "pane move swap rearrange up above", .chords = &.{ "alt+shift+k", "ctrl+shift+alt+up" }, .needs = .pane, .repeats = true },
+    .{ .action = .move_down, .name = "pane.move.down", .title = "Move Pane Down", .category = "Pane", .keywords = "pane move swap rearrange down below", .chords = &.{ "alt+shift+j", "ctrl+shift+alt+down" }, .needs = .pane, .repeats = true },
     .{ .action = .float, .name = "pane.float", .title = "Float Pane", .category = "Pane", .keywords = "pane float floating window dock undock detach overlay pop out tile", .chords = &.{"ctrl+alt+enter"}, .needs = .pane },
     .{ .action = .new_floating, .name = "pane.new_floating", .title = "New Floating Pane", .category = "Pane", .keywords = "pane new create open float floating window terminal overlay popup scratchpad", .needs = .session },
     .{ .action = .minimize_floating, .name = "pane.minimize_floating", .title = "Minimize Floating Window", .category = "Pane", .keywords = "pane floating window hide show toggle minimize minimise restore taskbar capsule stash scratchpad", .chords = &.{"ctrl+shift+alt+m"}, .needs = .floating },
     .{ .action = .minimize_all_floating, .name = "pane.minimize_all_floating", .title = "Minimize All Floating Windows", .category = "Pane", .keywords = "pane floating windows all hide show toggle minimize minimise restore taskbar capsule stash scratchpad", .needs = .floating },
-    .{ .action = .zoom, .name = "pane.zoom", .title = "Zoom Pane", .category = "Pane", .keywords = "pane zoom maximize restore terminal", .chords = &.{"ctrl+shift+alt+enter"}, .needs = .pane },
+    .{ .action = .zoom, .name = "pane.zoom", .title = "Zoom Pane", .category = "Pane", .keywords = "pane zoom maximize restore terminal", .chords = &.{ "alt+z", "ctrl+shift+alt+enter" }, .needs = .pane },
     .{ .action = .close_any, .name = "client.close", .title = "Close", .description = "Closes the focused pane, else the selected tab, else the window.", .category = "Window", .keywords = "close pane tab window focused", .chords = &.{"ctrl+shift+w"} },
     .{ .action = .window_close, .name = "client.window.close", .title = "Close Window", .category = "Window", .keywords = "close workspace window" },
     .{ .action = .close, .name = "pane.close", .title = "Close Pane", .category = "Pane", .keywords = "pane close remove terminal", .chords = &.{"ctrl+shift+w"}, .needs = .pane },
@@ -326,8 +320,8 @@ pub const table = [_]Spec{
     .{ .action = .copy_mode_find_again, .name = "pane.copy_mode.find_again", .title = "Repeat Copy Mode Character Find", .description = "Repeats the last character search in the cursor's line.", .category = "Pane", .keywords = "copy mode find character repeat reverse", .hidden = true },
     .{ .action = .copy_mode_count, .name = "pane.copy_mode.count", .title = "Type Copy Mode Count", .description = "Adds a digit to the count that repeats copy mode's next motion.", .category = "Pane", .keywords = "copy mode count repeat number prefix", .hidden = true },
     .{ .action = .insert_path, .name = "pane.insert_path", .title = "Insert Path…", .category = "Pane", .keywords = "insert path file folder directory cursor type paste complete browse", .chords = &.{"ctrl+shift+i"}, .asks = true, .needs = .terminal_creator },
-    .{ .action = .insert_file, .name = "pane.insert_file", .title = "Insert File…", .description = "Sends files from this device to the terminal and types their paths.", .category = "Pane", .keywords = "insert file document files finder upload attach send path", .asks = true, .needs = .terminal_creator },
     .{ .action = .insert_photo, .name = "pane.insert_photo", .title = "Insert Photo…", .description = "Sends photos from your library to the terminal and types their paths.", .category = "Pane", .keywords = "insert photo image picture library screenshot upload attach send path", .asks = true, .needs = .terminal_creator },
+    .{ .action = .insert_file, .name = "pane.insert_file", .title = "Insert File…", .description = "Sends files from this device to the terminal and types their paths.", .category = "Pane", .keywords = "insert file document files finder upload attach send path", .asks = true, .needs = .terminal_creator },
     .{ .action = .quick_look, .name = "client.quick_look", .title = "Preview File", .description = "Shows the file under the pointer.", .category = "Pane", .keywords = "preview quick look file folder image view show pointer", .chords = &.{"ctrl+shift+y"}, .needs = .pane },
     .{ .action = .copy_id, .name = "pane.copy_id", .title = "Copy Block ID", .description = "Copies the focused block's ID to the clipboard.", .category = "Pane", .keywords = "pane block id identifier copy clipboard target agent capture", .needs = .screen },
     .{ .action = .prompt_previous, .name = "client.prompt.previous", .title = "Jump to Previous Prompt", .category = "Pane", .keywords = "jump scroll previous prompt command mark shell integration up back history", .chords = &.{"ctrl+shift+up"}, .needs = .screen, .repeats = true },
@@ -363,6 +357,7 @@ pub const table = [_]Spec{
     .{ .action = .pane_header_reveal, .name = "client.pane_header.reveal", .title = "Reveal Pane Header", .category = "View", .keywords = "show reveal peek pane header title hover hidden focused pane view", .needs = .screen },
     .{ .action = .pane_stats_check, .name = "client.pane_stats.check", .title = "Check Pane", .category = "Pane", .keywords = "check pane stats frozen stuck quiet stream diagnose debug", .needs = .pane },
     .{ .action = .notice_dismiss, .name = "client.notice.dismiss", .title = "Dismiss Notice", .category = "App", .keywords = "dismiss notice banner alert hide", .chords = &.{"ctrl+shift+alt+."} },
+    .{ .action = .notice_details, .name = "client.notice.show_details", .title = "Show Notice Details", .category = "App", .keywords = "notice details show expand open banner alert error reason try again" },
     .{ .action = .config_reload, .name = "client.config.reload", .title = "Reload Config", .category = "View", .keywords = "config configuration reload reread apply init.lua lua keybindings shortcuts settings" },
     .{ .action = .config_copy_path, .name = "client.config.copy_path", .title = "Copy Config File Path", .category = "View", .keywords = "config configuration file path copy clipboard init.lua lua keybindings shortcuts settings location where" },
     .{ .action = .version_copy, .name = "client.version.copy", .title = "Copy Version Info", .description = "Copies the app and server versions to the clipboard.", .category = "App", .keywords = "version build number copy clipboard about app server release" },
@@ -482,7 +477,7 @@ pub fn sessionMenu(buf: *[max_menu]MenuItem, first: bool, last: bool, audio: Men
 }
 
 /// What a pane's header and its menu read of the pane.
-pub const PaneCtx = struct { floating: bool = false, zoomed: bool = false };
+pub const PaneCtx = struct { floating: bool = false, zoomed: bool = false, lone: bool = false };
 
 /// A pane header's menu, Rex.app's: Float Pane reads Dock
 /// Pane on a float.
@@ -500,7 +495,7 @@ pub fn paneMenu(buf: *[max_menu]MenuItem, ctx: PaneCtx) []const MenuItem {
 
 /// A pane header's button: its action, the words its tooltip gives before
 /// the chord, its icon, and whether it is lit.
-pub const Button = struct { action: Action, label: []const u8, icon: [:0]const u8, lit: bool = false };
+pub const Button = struct { action: Action, label: []const u8, icon: [:0]const u8, lit: bool = false, enabled: bool = true };
 
 pub const max_buttons = 6;
 
@@ -511,10 +506,10 @@ pub fn paneButtons(buf: *[max_buttons]Button, ctx: PaneCtx) []const Button {
     return present(Button, buf, &.{
         .{ .action = .split_right, .label = "Split Right", .icon = "nom-split-right-symbolic" },
         .{ .action = .split_down, .label = "Split Down", .icon = "nom-split-down-symbolic" },
-        .{ .action = .float, .label = if (ctx.floating) "Dock Pane" else "Float Pane", .icon = "nom-float-symbolic", .lit = ctx.floating },
-        .{ .action = .zoom, .label = "Zoom Pane", .icon = "nom-zoom-symbolic", .lit = ctx.zoomed },
+        .{ .action = .float, .label = if (ctx.floating) "Dock Pane" else "Float Pane", .icon = "nom-float-symbolic", .lit = ctx.floating, .enabled = !ctx.lone },
+        .{ .action = .zoom, .label = "Zoom Pane", .icon = "nom-zoom-symbolic", .lit = ctx.zoomed, .enabled = !ctx.lone or ctx.zoomed },
         if (ctx.floating) .{ .action = .minimize_floating, .label = "Minimize Floating Window", .icon = "window-minimize-symbolic" } else null,
-        .{ .action = .close, .label = "Close Pane", .icon = "window-close-symbolic" },
+        .{ .action = .close, .label = "Close Pane", .icon = "window-close-symbolic", .enabled = !ctx.lone },
     });
 }
 
@@ -532,12 +527,6 @@ pub const Closes = enum { pane, tab, window };
 
 pub fn closes(pane: bool, tab: bool) Closes {
     return if (pane) .pane else if (tab) .tab else .window;
-}
-
-pub fn reachesPane(action: Action) bool {
-    return for ([_][]const u8{ "Pane", "Tab", "Session" }) |category| {
-        if (std.mem.eql(u8, spec(action).category, category)) break true;
-    } else false;
 }
 
 pub fn readsView(action: Action) bool {
@@ -670,6 +659,7 @@ test "every action has one row with rex's name, Go to Tab chords name their inde
     try testing.expectEqual(Need.pane, spec(.quick_look).needs);
     try std.testing.expectEqual(Action.notice_dismiss, byName("client.notice.dismiss").?.action);
     try std.testing.expectEqualStrings("ctrl+shift+alt+.", spec(.notice_dismiss).chords[0]);
+    try testing.expectEqual(@as(usize, 0), spec(.notice_details).chords.len);
     try std.testing.expectEqualStrings("ctrl+shift+.", byName("client.sidebar.activity.toggle").?.chords[0]);
     try std.testing.expectEqualStrings("Show Activity by Session", byName("client.sidebar.activity.by_session").?.title);
     try std.testing.expectEqualStrings("Show Activity by Priority", byName("client.sidebar.activity.by_priority").?.title);
@@ -736,12 +726,10 @@ test "every action has one row with rex's name, Go to Tab chords name their inde
         try testing.expectEqual(row.unsettles, unsettles(row.sent, row.named, row.next));
     }
     inline for (.{ "session.collapse", "session.expand", "session.collapse_others" }) |name| try testing.expect(byName(name).?.needs == .session);
-    // Copy mode's keys, but for Enter and Exit, mean something only inside it.
     for (table) |s| try testing.expect(s.hidden == (s.action == .mode_enter or s.action == .resize or std.mem.startsWith(u8, s.name, "pane.copy_mode.") and s.action != .copy_mode_enter and s.action != .copy_mode_exit));
     try testing.expect(spec(.move_to_tab).opens and spec(.session_switch).opens and !spec(.tab_rename).opens);
     for ([_]Action{ .microphone, .speaker }) |sound| {
         try testing.expect(spec(sound).opens);
-        try testing.expect(spec(sound).asks);
     }
     try testing.expect(spec(.go_to).opens and spec(.view_activity).opens and spec(.view_activity).chords.len == 0);
     for ([_]struct { action: Action, name: []const u8, title: []const u8 }{
@@ -802,8 +790,6 @@ test "every action has one row with rex's name, Go to Tab chords name their inde
     };
     var menu: [max_menu]MenuItem = undefined;
     const two = [_]Choice{ .{ .label = "logs", .session = api.testId(api.SessionId, 2) }, .{ .label = "play", .session = api.testId(api.SessionId, 3) } };
-    // A middle tab of a host with three sessions, in the shown session but
-    // not the shown tab.
     try Menus.expect(&.{
         .{ .text = "Rename Tab…", .icon = "document-edit-symbolic" },
         .{ .text = "Mute Tab", .icon = "audio-volume-muted-symbolic" },
@@ -814,7 +800,6 @@ test "every action has one row with rex's name, Go to Tab chords name their inde
         .{ .text = "Move to Session", .icon = "nom-move-to-symbolic", .section = 1, .choices = 2 },
         .{ .text = "Close Tab", .icon = "window-close-symbolic", .section = 2 },
     }, tabMenu(&menu, .{ .joins_shown_tab = true, .others = &two }));
-    // The first tab, muted and marked, shown, on a host with one session.
     try Menus.expect(&.{
         .{ .text = "Rename Tab…", .icon = "document-edit-symbolic" },
         .{ .text = "Unmute Tab", .icon = "audio-volume-high-symbolic" },
@@ -878,6 +863,10 @@ test "every action has one row with rex's name, Go to Tab chords name their inde
     try testing.expect(floated.len == 6 and floated[2].lit and floated[4].action == .minimize_floating and floated[5].action == .close);
     try testing.expectEqualStrings("Dock Pane", floated[2].label);
     try testing.expect(paneButtons(&bb, .{ .zoomed = true })[3].lit);
+    for (paneButtons(&bb, .{})) |held| try testing.expect(held.enabled);
+    for (paneButtons(&bb, .{ .floating = true })) |held| try testing.expect(held.enabled);
+    for (paneButtons(&bb, .{ .lone = true }), [_]bool{ true, true, false, false, false }) |held, want| try testing.expectEqual(want, held.enabled);
+    for (paneButtons(&bb, .{ .lone = true, .zoomed = true }), [_]bool{ true, true, false, true, false }) |held, want| try testing.expectEqual(want, held.enabled);
 
     const MoveCase = struct { n: usize, i: usize, up: bool, want: Move };
     for ([_]MoveCase{

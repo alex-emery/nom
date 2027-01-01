@@ -70,7 +70,6 @@ pub const State = struct {
         self.once_at = 0;
     }
 
-    /// Enters the keymap's mode `name`; false when it has none.
     pub fn enter(self: *State, km: *const Keymap, name: []const u8, once: bool) bool {
         const m = km.mode(name) orelse return false;
         if (self.mode_len == max_modes) return false;
@@ -124,16 +123,13 @@ pub const Forward = struct {
 pub const Outcome = union(enum) {
     /// To the focused terminal: client.key with no prefix.
     pass,
-    /// A client action, a server action or a block action.
     run: *const Binding,
     forward: Forward,
     /// A sequence goes on: the hint pill shows.
     wait,
-    /// Nothing runs and nothing reaches the program.
     swallow,
     /// Escape ended a sequence.
     cancel,
-    /// Escape left the newest mode.
     exit_mode,
 };
 
@@ -215,7 +211,6 @@ fn goesOn(s: *const State, b: *const Binding, p: ?Press) bool {
     return keymap.matches(b.keys[s.prefix_len], after);
 }
 
-/// Whether `m` blocks the keys typed so far, with `p` when given.
 fn blocks(s: *const State, m: *const keymap.Mode, p: ?Press) bool {
     const typed = s.prefix_len + @as(usize, if (p != null) 1 else 0);
     for (m.blocked) |keys| {
@@ -461,7 +456,6 @@ test "the hint panel lists each next key once with the first available title; th
     try testing.expectEqualStrings("Exit Mode", resize.groups[1].title);
     try testing.expectEqualStrings("Q", keymap.label(resize.groups[1].keys[0], &buf));
     try testing.expect(resize.groups[1].esc);
-    // The newest mode shows; one that binds Escape gets no esc chip.
     try testing.expect(s.enter(&km, "pick", true));
     const pick = modeView(&s, &km, &groups).?;
     try testing.expectEqualStrings("pick", pick.name);

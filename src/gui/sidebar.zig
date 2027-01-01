@@ -64,7 +64,7 @@ pub const Navigation = struct {
     forward: *c.GtkWidget,
 
     pub fn init(calls: *const Calls) Navigation {
-        const self: Navigation = .{ .slot = c.gtk_box_new(c.GTK_ORIENTATION_HORIZONTAL, 2).?, .back = row_cells.flatButton("go-previous-symbolic", "Navigate Back"), .forward = row_cells.flatButton("go-next-symbolic", "Navigate Forward") };
+        const self: Navigation = .{ .slot = c.gtk_box_new(c.GTK_ORIENTATION_HORIZONTAL, 2).?, .back = g.flatButton("go-previous-symbolic", "Navigate Back"), .forward = g.flatButton("go-next-symbolic", "Navigate Forward") };
         c.gtk_widget_set_visible(self.slot, 0);
         inline for (.{ .{ self.back, .navigate_back }, .{ self.forward, .navigate_forward } }) |b| {
             c.gtk_box_append(@ptrCast(self.slot), b[0]);
@@ -93,7 +93,7 @@ pub const Navigation = struct {
 
 pub fn addTools(header: *c.GtkWidget, calls: *const Calls) void {
     inline for (.{ .{ "nom-command-symbolic", "Command Palette", .palette_toggle }, .{ "list-add-symbolic", "New Tab", .tab_new } }) |tool| {
-        const button = row_cells.flatButton(tool[0], tool[1]);
+        const button = g.flatButton(tool[0], tool[1]);
         c.gtk_box_append(@ptrCast(header), button);
         g.connect(button, "clicked", pressing(tool[2]), @constCast(calls));
     }
@@ -150,7 +150,7 @@ pub const Marquee = struct {
         c.gtk_scrolled_window_set_child(@ptrCast(self.view), copies);
         c.gtk_scrolled_window_set_propagate_natural_width(@ptrCast(self.view), 1);
         c.gtk_widget_set_can_target(self.view, 0);
-        g.connect(c.gtk_scrolled_window_get_hadjustment(@ptrCast(self.view)), "changed", &Sidebar.marqueesChanged, sidebar);
+        g.connect(c.gtk_scrolled_window_get_hadjustment(@ptrCast(self.view)), "changed", g.bind(Sidebar, Sidebar.runMarquees), sidebar);
         return self;
     }
 
@@ -320,8 +320,8 @@ pub const Sidebar = struct {
         const scroll = c.gtk_scrolled_window_new().?;
         c.gtk_scrolled_window_set_policy(@ptrCast(scroll), c.GTK_POLICY_NEVER, c.GTK_POLICY_AUTOMATIC);
         c.gtk_scrolled_window_set_child(@ptrCast(scroll), list);
-        g.connect(list, "map", &marqueesChanged, self);
-        for ([_][*:0]const u8{ "value-changed", "changed" }) |moved| g.connect(c.gtk_scrolled_window_get_vadjustment(@ptrCast(scroll)), moved, &marqueesChanged, self);
+        g.connect(list, "map", g.bind(Sidebar, runMarquees), self);
+        for ([_][*:0]const u8{ "value-changed", "changed" }) |moved| g.connect(c.gtk_scrolled_window_get_vadjustment(@ptrCast(scroll)), moved, g.bind(Sidebar, runMarquees), self);
         c.gtk_widget_set_vexpand(scroll, 1);
         c.gtk_box_append(@ptrCast(root), scroll);
         // The footer: the host menu linked to
@@ -347,8 +347,8 @@ pub const Sidebar = struct {
         c.gtk_widget_set_margin_top(footer, 4);
         c.gtk_widget_set_margin_bottom(footer, 6);
         c.gtk_box_append(@ptrCast(footer), linked);
-        const new_session = row_cells.flatButton("nom-new-session-symbolic", "New Session");
-        const add_host = row_cells.flatButton("nom-host-add-symbolic", "Add Remote Host\u{2026}");
+        const new_session = g.flatButton("nom-new-session-symbolic", "New Session");
+        const add_host = g.flatButton("nom-host-add-symbolic", "Add Remote Host\u{2026}");
         c.gtk_box_append(@ptrCast(footer), new_session);
         c.gtk_box_append(@ptrCast(footer), add_host);
         c.gtk_box_append(@ptrCast(root), footer);
@@ -379,12 +379,12 @@ pub const Sidebar = struct {
         };
         g.connect(new_session, "clicked", pressing(.session_new), &self.calls);
         g.connect(add_host, "clicked", pressing(.host_add), &self.calls);
-        g.connect(host_menu, "clicked", &hostsPressed, self);
+        g.connect(host_menu, "clicked", g.bind(Sidebar, hostsPressed), self);
         g.connect(list, "row-activated", &activated, self);
         g.connect(activity, "toggled", &modeToggled, self);
-        g.connect(filter, "search-changed", &filterChanged, self);
-        g.connect(filter, "activate", &filterPicked, self);
-        g.connect(filter, "stop-search", &filterStopped, self);
+        g.connect(filter, "search-changed", g.bind(Sidebar, filterChanged), self);
+        g.connect(filter, "activate", g.bind(Sidebar, filterPicked), self);
+        g.connect(filter, "stop-search", g.bind(Sidebar, filterStopped), self);
         const filter_keys = c.gtk_event_controller_key_new().?;
         g.connect(filter_keys, "key-pressed", &filterKey, self);
         c.gtk_widget_add_controller(filter, filter_keys);
@@ -420,8 +420,7 @@ pub const Sidebar = struct {
         addTools(self.header, &self.calls);
     }
 
-    fn hostsPressed(_: *c.GtkButton, data: ?*anyopaque) callconv(.c) void {
-        const self: *Sidebar = @ptrCast(@alignCast(data));
+    fn hostsPressed(self: *Sidebar) void {
         _ = self.emit(.{ .hosts = self.host_menu });
     }
 
@@ -487,18 +486,15 @@ pub const Sidebar = struct {
         c.gtk_editable_set_text(@ptrCast(self.filter), "");
     }
 
-    fn filterChanged(_: *c.GtkSearchEntry, data: ?*anyopaque) callconv(.c) void {
-        const self: *Sidebar = @ptrCast(@alignCast(data));
+    fn filterChanged(self: *Sidebar) void {
         _ = self.emit(.{ .filter = .changed });
     }
 
-    fn filterPicked(_: *c.GtkSearchEntry, data: ?*anyopaque) callconv(.c) void {
-        const self: *Sidebar = @ptrCast(@alignCast(data));
+    fn filterPicked(self: *Sidebar) void {
         _ = self.emit(.{ .filter = .picked });
     }
 
-    fn filterStopped(_: *c.GtkSearchEntry, data: ?*anyopaque) callconv(.c) void {
-        const self: *Sidebar = @ptrCast(@alignCast(data));
+    fn filterStopped(self: *Sidebar) void {
         self.clearFilter();
         _ = self.emit(.{ .filter = .stopped });
     }
@@ -608,11 +604,6 @@ pub const Sidebar = struct {
         self.marquee_tick = c.gtk_widget_add_tick_callback(self.list, &marqueeTick, self, null);
     }
 
-    fn marqueesChanged(_: *c.GObject, data: ?*anyopaque) callconv(.c) void {
-        const self: *Sidebar = @ptrCast(@alignCast(data));
-        self.runMarquees();
-    }
-
     fn marqueeTick(_: [*c]c.GtkWidget, clock: ?*c.GdkFrameClock, data: ?*anyopaque) callconv(.c) c.gboolean {
         const self: *Sidebar = @ptrCast(@alignCast(data));
         const moving = self.stepMarquees(@divTrunc(c.gdk_frame_clock_get_frame_time(clock), std.time.us_per_ms));
@@ -625,7 +616,6 @@ pub const Sidebar = struct {
     }
 
     pub fn stepMarquees(self: *Sidebar, now_ms: i64) bool {
-        if (c.gtk_widget_get_mapped(self.list) == 0) return false;
         var any_moves = false;
         var it = self.cells.valueIterator();
         while (it.next()) |held| {
@@ -669,8 +659,8 @@ pub const Sidebar = struct {
         const motion = c.gtk_event_controller_motion_new().?;
         const reveal = c.gtk_revealer_new().?;
         w.* = .{ .owner = self, .key = key, .index = index, .reveal = reveal, .row = row, .dot = dot, .title = title, .end = end, .motion = motion };
-        g.connect(end.add, "clicked", &addPressed, w);
-        g.connect(end.chevron, "clicked", &foldPressed, w);
+        g.connect(end.add, "clicked", g.bind(Cells, addPressed), w);
+        g.connect(end.chevron, "clicked", g.bind(Cells, foldPressed), w);
         switch (key.kind) {
             .host, .tab, .item, .detached, .forward => {
                 const lead: row_cells.Lead = .init(dot, key.kind == .host);
@@ -704,7 +694,7 @@ pub const Sidebar = struct {
                     c.gtk_widget_add_css_class(pill, "nom-row-pill");
                     c.gtk_widget_set_focus_on_click(pill, 0);
                     c.gtk_widget_set_valign(pill, c.GTK_ALIGN_CENTER);
-                    g.connect(pill, "clicked", &pillPressed, w);
+                    g.connect(pill, "clicked", g.bind(Cells, pillPressed), w);
                     c.gtk_grid_attach(@ptrCast(grid), pill, 3, 0, 1, 1);
                     w.pill = pill;
                 }
@@ -761,18 +751,15 @@ pub const Sidebar = struct {
     }
 
     /// The chevron and the ⊕ claim their press, as the x does: the row isn't activated.
-    fn foldPressed(_: *c.GtkButton, data: ?*anyopaque) callconv(.c) void {
-        const w: *Cells = @ptrCast(@alignCast(data));
+    fn foldPressed(w: *Cells) void {
         _ = w.owner.emit(.{ .fold = w.key });
     }
 
-    fn pillPressed(_: *c.GtkButton, data: ?*anyopaque) callconv(.c) void {
-        const w: *Cells = @ptrCast(@alignCast(data));
+    fn pillPressed(w: *Cells) void {
         _ = w.owner.emit(.{ .pill = w.key });
     }
 
-    fn addPressed(_: *c.GtkButton, data: ?*anyopaque) callconv(.c) void {
-        const w: *Cells = @ptrCast(@alignCast(data));
+    fn addPressed(w: *Cells) void {
         _ = w.owner.emit(.{ .add = w.key });
     }
 

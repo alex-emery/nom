@@ -288,6 +288,12 @@ pub fn open(path: []const u8, flags: std.posix.O, mode: std.posix.mode_t) OpenEr
     }
 }
 
+pub fn readHead(path: []const u8, buf: []u8) ?[]const u8 {
+    const fd = open(path, .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0) catch return null;
+    defer close(fd);
+    return buf[0 .. read(fd, buf) catch return null];
+}
+
 pub const FdStat = struct {
     mode: u16,
     size: u64,
@@ -347,12 +353,10 @@ pub fn closePipe(fds: [2]c_int) void {
     close(fds[1]);
 }
 
-/// Wakes whoever polls the pipe's read end; a pipe already full is awake.
 pub fn poke(fds: [2]c_int) void {
     _ = write(fds[1], "x") catch {};
 }
 
-/// Reads the pipe empty, so its next poll waits for the next poke.
 pub fn drain(fds: [2]c_int) void {
     var buf: [64]u8 = undefined;
     while ((read(fds[0], &buf) catch 0) > 0) {}

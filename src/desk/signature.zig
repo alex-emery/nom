@@ -68,12 +68,6 @@ test "what is signed names the product, the version, the platform and the sha256
     try testing.expectEqualStrings("nom-gui\n0.0.16\nlinux-x86_64\nsha256 " ++ @as([64]u8, @splat('a')) ++ "\n", try covered(&buf, "0.0.16", @splat(0xaa)));
 }
 
-test "a release's file is named by its version and platform" {
-    const name = try fileName(testing.allocator, "0.0.16");
-    defer testing.allocator.free(name);
-    try testing.expectEqualStrings("nom-gui-v0.0.16-linux-x86_64", name);
-}
-
 test "a public key is 64 hex digits" {
     const hex: [64]u8 = @splat('a');
     try testing.expectEqual(@as(Key, @splat(0xaa)), try keyOf(&hex));

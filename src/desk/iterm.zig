@@ -3,7 +3,6 @@ const std = @import("std");
 
 pub const Error = error{InvalidItermTheme};
 
-/// Whether the bytes are a plist rather than a Ghostty theme.
 pub fn isIterm(bytes: []const u8) bool {
     return std.mem.indexOf(u8, bytes[0..@min(bytes.len, 2048)], "<plist") != null;
 }
@@ -28,10 +27,6 @@ fn slotOf(name: []const u8) ?Slot {
     return null;
 }
 
-/// A theme file's text in Ghostty's form, from an iTerm colour file: the
-/// sixteen "Ansi N Color" entries as palette lines, then foreground,
-/// background, cursor, cursor text, selection and selected text. A colour
-/// in another colour space is converted to sRGB; the rest of the file is skipped.
 pub fn toGhostty(a: std.mem.Allocator, source: []const u8) (Error || error{OutOfMemory})![]u8 {
     var scan: PlistScan = .{ .source = source };
     try scan.expect("plist", false);

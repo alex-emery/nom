@@ -22,7 +22,6 @@ pub const Reason = union(enum) {
     marked,
 };
 
-/// One pane of what closes, as the store and Attention hold it.
 pub const Pane = struct {
     block: api.BlockId,
     /// The block's most severe record; null with none.

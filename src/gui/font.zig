@@ -762,22 +762,21 @@ pub const GlyphCache = struct {
     }
 
     pub fn clearShapedRuns(self: *GlyphCache) void {
-        var it = self.shaped_runs.iterator();
-        while (it.next()) |entry| {
-            self.alloc.free(entry.key_ptr.*);
-            self.alloc.free(entry.value_ptr.*);
-        }
-        self.shaped_runs.clearRetainingCapacity();
+        self.freeRuns(&self.shaped_runs);
         self.shaped_bytes = 0;
     }
 
-    pub fn clearRuns(self: *GlyphCache) void {
-        var it = self.runs.iterator();
+    fn freeRuns(self: *GlyphCache, runs: *std.StringHashMapUnmanaged([]quads.PositionedGlyph)) void {
+        var it = runs.iterator();
         while (it.next()) |entry| {
             self.alloc.free(entry.key_ptr.*);
             self.alloc.free(entry.value_ptr.*);
         }
-        self.runs.clearRetainingCapacity();
+        runs.clearRetainingCapacity();
+    }
+
+    pub fn clearRuns(self: *GlyphCache) void {
+        self.freeRuns(&self.runs);
         self.clearShapedRuns();
         self.ascii = @splat(@splat(null));
     }

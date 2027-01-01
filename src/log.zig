@@ -423,7 +423,7 @@ fn refuse(err: anyerror) void {
     os.writeAll(2, std.fmt.bufPrint(&buf, "nom: no log file ({s}); logging to stderr\n", .{@errorName(err)}) catch return) catch {};
 }
 
-fn stateDir(buf: []u8) ![]const u8 {
+pub fn stateDir(buf: []u8) ![]const u8 {
     if (os.getenv("XDG_STATE_HOME")) |base| {
         const value = std.mem.span(base);
         if (std.fs.path.isAbsolute(value)) return std.fmt.bufPrint(buf, "{s}/nom", .{value});

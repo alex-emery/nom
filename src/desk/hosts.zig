@@ -1,4 +1,4 @@
-//! A host's stage, up, connecting, reconnecting, failed or paused, from its link's state; its trouble in words, Rex.app's where it has them, the notice on a pane whose host isn't up, what a question from ssh asks, when it is too old to answer into, whether the box a press waits for opens and the words that say so, its row's pill, when the window offers to start the local server, the own server's socket and the command that starts it, what Settings asks ssh-add about the ssh agent and says of it, Settings › Remote Hosts' rows and the order a drop gives them, and a host row's menu.
+//! A host's stage, up, connecting, reconnecting, failed or paused, from its link's state; its trouble in words, Rex.app's where it has them, the notice on a pane whose host isn't up, what a question from ssh asks, when it is too old to answer into, whether the box a press waits for opens, what a question's box does next and the words that say so, its row's pill, when the window offers to start the local server, the own server's socket and the command that starts it, what Settings asks ssh-add about the ssh agent and says of it, Settings › Remote Hosts' rows and the order a drop gives them, and a host row's menu.
 const std = @import("std");
 const store = @import("store.zig");
 const actions = @import("actions.zig");
@@ -124,6 +124,12 @@ fn askedAgain(q: *const store.Question) ?[]const u8 {
             .host_key => "The login timed out. Trust its host key again.",
             .server, .ssh => "The login timed out. Answer the question again.",
         },
+        .dropped => switch (q.asks) {
+            .password => "The connection dropped. Enter the password again.",
+            .passphrase => "The connection dropped. Enter the passphrase again.",
+            .host_key => "The connection dropped. Trust its host key again.",
+            .server, .ssh => "The connection dropped. Answer the question again.",
+        },
     };
 }
 
@@ -142,8 +148,9 @@ fn wants(a: std.mem.Allocator, h: *const store.Host, q: *const store.Question) !
 }
 
 pub const AnswerBox = struct { placeholder: []const u8, note: []const u8 };
+pub const BoxPart = enum { asking, signing_in };
 
-pub fn answerBox(a: std.mem.Allocator, h: *const store.Host, q: *const store.Question) !AnswerBox {
+pub fn answerBox(a: std.mem.Allocator, h: *const store.Host, q: *const store.Question, part: BoxPart) !AnswerBox {
     const login = if (q.asks == .password) passwordLogin(q.text).? else "";
     const user = if (std.mem.lastIndexOfScalar(u8, login, '@')) |at| login[0..at] else endpoint.sshUser(q.address);
     const again = askedAgain(q);
@@ -154,18 +161,31 @@ pub fn answerBox(a: std.mem.Allocator, h: *const store.Host, q: *const store.Que
         user orelse "",
         ".",
         if (again != null) "\n" else "",
-        again orelse "",
+        if (part == .asking) again orelse "" else "",
         if (q.asks == .password) "" else "\n\n",
         if (q.asks == .server) h.name else if (q.asks == .ssh) "ssh" else "",
         if (q.asks == .server or q.asks == .ssh) " asks:\n" else "",
         if (q.asks == .password) "" else q.text,
     });
-    return .{ .note = note, .placeholder = switch (q.asks) {
+    return .{ .note = note, .placeholder = if (part == .signing_in) "Signing in\u{2026}" else switch (q.asks) {
         .password => "Password",
         .passphrase => "Passphrase",
         .host_key => login_title,
         .server, .ssh => "Answer",
     } };
+}
+
+pub const BoxNext = enum { keep, ask, login, close, lapse };
+
+pub fn boxNext(h: *const store.Host, asking: ?u32) BoxNext {
+    if (asking) |serial| return if (h.question != null and h.question.?.serial == serial) .keep else .lapse;
+    if (h.question != null) return .ask;
+    if (loginTold(h)) return .login;
+    return switch (stage(h)) {
+        .up => .close,
+        .failed, .paused => .lapse,
+        .connecting, .reconnecting => .keep,
+    };
 }
 
 pub const cancel_chord = "Ctrl+Shift+.";
@@ -761,7 +781,6 @@ test "hosts: a host's trouble in Rex.app's words: none while up or before a try 
         .{ .conn = .connecting, .login = waiting, .want = null },
         .{ .conn = .connecting, .login = told, .want = .{ .title = "Connecting to studio", .page_title = "Connecting to studio", .body = check_line, .trying = true, .details = login_details } },
         .{ .conn = failedBy(.host_closed), .ever_up = true, .login = told, .want = .{ .title = "Reconnecting to studio", .page_title = "Reconnecting to studio", .body = check_line, .trying = true, .details = login_details } },
-        // The own server is Rex.app's Rex Server, with no address or Tailscale to blame.
         .{ .conn = trying, .ever_up = true, .own = true, .want = .{ .title = "Reconnecting to Rex Server", .page_title = "Reconnecting to Rex Server", .body = dropped_body, .since_wall_ms = 5, .retry = true, .trying = true } },
         .{ .conn = failedBy(.host_closed), .ever_up = true, .own = true, .want = .{ .title = no_server_title, .page_title = no_server_title, .body = no_server_body, .detail = keeps_trying, .since_wall_ms = 5, .retry = true } },
         .{ .conn = failedBy(.refused), .address = "studio.tail1234.ts.net", .own = true, .want = .{ .title = no_server_title, .page_title = no_server_title, .body = no_server_body, .detail = keeps_trying, .since_wall_ms = 5, .retry = true } },
@@ -898,7 +917,6 @@ test "hosts: Add Host's fields, an edit that keeps what nom doesn't know, an ico
     try testing.expectEqualStrings("studio", start.label);
     try testing.expectEqualStrings("studio.lan", start.url);
     try testing.expectEqualStrings("", start.icon);
-    // The globe, with no icon held, adds none; a host that has an icon keeps one.
     const plain = try edited(a, body, "host:other", .{ .label = "other", .url = "other.lan", .icon = "globe" });
     try testing.expect((try std.json.parseFromSliceLeaky(std.json.Value, a, plain, .{})).object.get("host").?.object.get("icon") == null);
     try testing.expectEqualStrings("{\"host\":{\"id\":\"host:term\",\"label\":\"term\",\"endpoints\":[\"term.lan\"],\"icon\":\"terminal\"}}", try edited(a, body, "host:term", .{ .label = "term", .url = "term.lan", .icon = "globe" }));
@@ -914,9 +932,6 @@ test "hosts: Add Host's fields, an edit that keeps what nom doesn't know, an ico
     try testing.expectEqualStrings(icon("globe"), icon(""));
     try testing.expectEqual(icon_names.len, icon_titles.len);
 
-    // Which hosts a host action lists: Connect the disconnected, Disconnect
-    // the others, as a disconnected host's menu offers Connect in its place;
-    // the own host is out of those that can't act on it.
     var fx: @import("fixture.zig").Fixture = undefined;
     fx.init();
     defer fx.deinit();
@@ -1030,7 +1045,6 @@ test "hosts: Settings › Remote Hosts lists every listed host in the person's o
     beta.conn = .{ .down = .{ .reason = .refused, .since_wall_ms = 5, .failed = true } };
     gamma.conn = .paused;
     var rows = try pageRows(a, &s);
-    // By label until the person orders them; the own host isn't a row.
     const Want = struct { id: []const u8, name: []const u8, address: []const u8, state: @TypeOf(rows[0].state), button: @TypeOf(rows[0].button), flag: []const u8 };
     const first = [_]Want{
         .{ .id = "host:a", .name = "alpha", .address = "alpha.lan:1", .state = .ok, .button = .none, .flag = "" },
@@ -1069,8 +1083,6 @@ test "hosts: Settings › Remote Hosts lists every listed host in the person's o
     beta.conn = .connecting;
     try testing.expect((try pageRows(a, &s))[1].state == .connecting);
 
-    // Dropping gamma on alpha puts it first, and the page and the sidebar's
-    // order are one: the store's hosts follow.
     var ids: [4][]const u8 = undefined;
     for (rows, &ids) |r, *id| id.* = r.id;
     const order = try moved(a, &ids, "host:g", "host:a");
@@ -1083,7 +1095,7 @@ test "hosts: Settings › Remote Hosts lists every listed host in the person's o
     try testing.expectEqualDeep(@as([]const []const u8, &.{ "host:g", "host:b", "host:s", "host:a" }), try moved(a, order, "host:a", "host:nowhere"));
 }
 
-test "a question from ssh is told apart by its text; the notice, the page, the pill and the box say what is wanted, whose words they are and that an answer didn't work or the login timed out, a first setup's button its own, a login's words giving way; a question is stale 90 s after it was asked, and the box a press on a stale one waits for opens at the next question alone, unless something bars it, ssh shows a login, or that attempt connects or fails" {
+test "a question from ssh is told apart by its text; the notice, the page, the pill and the box say what is wanted, whose words they are and that an answer didn't work, the login timed out or the connection dropped, a first setup's button its own, a login's words giving way; the box signing in keeps the question's words and the empty line of a reason; an open box stays with its own question alone, and one signing in turns to ssh's next question or to a login once that is told, closes once the host is up, and lapses once it failed or rests; a question is stale 90 s after it was asked, and the box a press on a stale one waits for opens at the next question alone, unless something bars it, ssh shows a login, or that attempt connects or fails" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -1133,6 +1145,10 @@ test "a question from ssh is told apart by its text; the notice, the page, the p
         .{ .asks = .host_key, .text = host_key, .why = .timed_out, .notice = "The login timed out. Trust its host key again.", .body = "The login timed out. Trust its host key again.", .detail = "Trust its host key to keep connecting.", .pill = .answer, .placeholder = "This Host Is Waiting", .note = signs_in ++ "\nThe login timed out. Trust its host key again.\n\n" ++ host_key },
         .{ .asks = .server, .text = code, .why = .timed_out, .notice = "The login timed out. Answer the question again.", .body = "The login timed out. Answer the question again.", .detail = "Answer the question from ssh for studio.", .placeholder = "Answer", .note = signs_in ++ "\nThe login timed out. Answer the question again.\n\nstudio asks:\n" ++ code },
         .{ .asks = .ssh, .text = "PIN:", .why = .timed_out, .address = "ssh://studio.lan", .notice = "The login timed out. Answer the question again.", .body = "The login timed out. Answer the question again.", .detail = "Answer the question from ssh for studio.", .placeholder = "Answer", .note = "Sign in to studio.\nThe login timed out. Answer the question again.\n\nssh asks:\nPIN:" },
+        .{ .asks = .password, .text = "me@studio.lan's password:", .why = .dropped, .notice = "The connection dropped. Enter the password again.", .body = "The connection dropped. Enter the password again.", .detail = "Enter the password for me@studio.lan.", .placeholder = "Password", .note = signs_in ++ "\nThe connection dropped. Enter the password again." },
+        .{ .asks = .passphrase, .text = passphrase, .why = .dropped, .notice = "The connection dropped. Enter the passphrase again.", .body = "The connection dropped. Enter the passphrase again.", .detail = "Enter the passphrase for /home/me/.ssh/id_ed25519.", .placeholder = "Passphrase", .note = signs_in ++ "\nThe connection dropped. Enter the passphrase again.\n\n" ++ passphrase },
+        .{ .asks = .host_key, .text = host_key, .why = .dropped, .notice = "The connection dropped. Trust its host key again.", .body = "The connection dropped. Trust its host key again.", .detail = "Trust its host key to keep connecting.", .pill = .answer, .placeholder = "This Host Is Waiting", .note = signs_in ++ "\nThe connection dropped. Trust its host key again.\n\n" ++ host_key },
+        .{ .asks = .server, .text = code, .why = .dropped, .notice = "The connection dropped. Answer the question again.", .body = "The connection dropped. Answer the question again.", .detail = "Answer the question from ssh for studio.", .placeholder = "Answer", .note = signs_in ++ "\nThe connection dropped. Answer the question again.\n\nstudio asks:\n" ++ code },
         .{ .asks = .ssh, .text = "PIN:", .address = "ssh://studio.lan", .notice = "Waiting for an answer", .body = "Answer the question from ssh for studio.", .placeholder = "Answer", .note = "Sign in to studio.\n\nssh asks:\nPIN:" },
     }, 0..) |case, i| {
         errdefer std.debug.print("question case {d}\n", .{i});
@@ -1153,9 +1169,12 @@ test "a question from ssh is told apart by its text; the notice, the page, the p
         h.ever_up = true;
         try testing.expectEqualStrings(if (case.pill == .answer) "Answer\u{2026}" else "Sign In\u{2026}", (try trouble(a, &h, case.address, .given)).?.details);
         try testing.expectEqual(case.pill, pillOf(&h));
-        const box = try answerBox(a, &h, &h.question.?);
+        const box = try answerBox(a, &h, &h.question.?, .asking);
         try testing.expectEqualStrings(case.placeholder, box.placeholder);
         try testing.expectEqualStrings(case.note, box.note);
+        const signing_in = try answerBox(a, &h, &h.question.?, .signing_in);
+        try testing.expectEqualStrings("Signing in\u{2026}", signing_in.placeholder);
+        try testing.expectEqualStrings(try std.mem.replaceOwned(u8, a, case.note, case.body, if (case.why == .first) case.body else ""), signing_in.note);
     }
     h.conn = .{ .down = .{ .reason = .ssh_login, .since_wall_ms = 5, .failed = true } };
     try testing.expectEqual(.reconnecting, stage(&h));
@@ -1193,5 +1212,26 @@ test "a question from ssh is told apart by its text; the notice, the page, the p
         h.question = if (case.question) asked else null;
         h.login = if (case.login) .{ .text = @constCast("check"), .since_ns = 0 } else null;
         try testing.expectEqual(case.want, awaited(&h, case.barred));
+    }
+
+    const failed: store.Conn = .{ .down = .{ .reason = .ssh_answer_refused, .since_wall_ms = 5, .failed = true } };
+    for ([_]struct { conn: store.Conn = .connecting, question: bool = false, login: ?bool = null, asking: ?u32 = null, want: BoxNext }{
+        .{ .question = true, .asking = 1, .want = .keep },
+        .{ .question = true, .asking = 2, .want = .lapse },
+        .{ .asking = 1, .want = .lapse },
+        .{ .want = .keep },
+        .{ .conn = taken, .want = .keep },
+        .{ .question = true, .want = .ask },
+        .{ .login = false, .want = .keep },
+        .{ .login = true, .want = .login },
+        .{ .conn = .up, .want = .close },
+        .{ .conn = failed, .want = .lapse },
+        .{ .conn = .paused, .want = .lapse },
+    }, 0..) |case, i| {
+        errdefer std.debug.print("box case {d}\n", .{i});
+        h.conn = case.conn;
+        h.question = if (case.question) asked else null;
+        h.login = if (case.login) |told| .{ .text = @constCast("check"), .since_ns = 0, .told = told } else null;
+        try testing.expectEqual(case.want, boxNext(&h, case.asking));
     }
 }

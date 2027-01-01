@@ -1,4 +1,4 @@
-//! The toasts' window tests: a toast sits 12 px from the window's corner at the Notification Position, which config.toml moves, with the newest nearest the edge, drawn in the theme's chrome colours in a light and a dark scheme, and a real press on its button reaches its owner and closes it, as the close x and Dismiss Notice close one.
+//! The toasts' window tests: a toast sits 12 px from the window's corner at the Notification Position, which config.toml moves, with the newest nearest the edge, drawn in the theme's chrome colours in a light and a dark scheme, and a real press on its button reaches its owner and closes it, as the close x and Dismiss Notice close one; a notice that folds opens at a click and takes the keyboard only from Show Notice Details.
 const std = @import("std");
 const c = @import("gobject.zig").c;
 const test_pointer = @import("test_pointer.zig");
@@ -6,6 +6,10 @@ const test_rig = @import("test_rig.zig");
 const Window = @import("window.zig").Window;
 const Toasts = @import("toasts.zig").Toasts;
 const desk = @import("../desk/toasts.zig");
+const forwards = @import("../desk/forwards.zig");
+const test_keyboard = @import("test_keyboard.zig");
+const Watch = @import("keys_display_test.zig").Watch;
+const Row = @import("toasts.zig").Row;
 
 const testing = std.testing;
 
@@ -40,8 +44,175 @@ fn shows(win: *Window, key: desk.Key) bool {
 const problems: desk.Toast = .{ .key = .config_problems, .kind = .warning, .icon = .warning, .title = "1 problem in init.lua", .body = "init.lua:80: unknown action", .buttons = .{ .{ .label = "Open Config File", .id = 7 }, null } };
 const failed: desk.Toast = .{ .key = .{ .action_failed = 1 }, .kind = .@"error", .icon = .@"error", .title = "Action failed" };
 
-test "toasts sit 12 px from the window's corner at the Notification Position, the newest nearest the edge, in the theme's panel, text, muted, warning and error colours in a light and a dark scheme; a button, the close x and Dismiss Notice each close one; a toast slides in and, leaving, stays in its place and takes no press until it has gone, the same notice shown again keeping its row; with Animation Style off both are at once" {
-    const rig = try test_rig.Rig.openWith("", .{ .fresh_prefs = true });
+fn iconName(button: *c.GtkWidget) []const u8 {
+    return std.mem.span(c.gtk_button_get_icon_name(@ptrCast(button)));
+}
+
+fn tooltip(widget: *c.GtkWidget) []const u8 {
+    return std.mem.span(c.gtk_widget_get_tooltip_text(widget));
+}
+
+fn keyboardAt(win: *Window) ?*c.GtkWidget {
+    return c.gtk_window_get_focus(@ptrCast(win.window));
+}
+
+fn isOpen(row: *Row) bool {
+    return c.gtk_widget_get_visible(row.body) != 0;
+}
+
+fn isShut(row: *Row) bool {
+    return !isOpen(row);
+}
+
+fn keyboardLeftNotices(win: *Window) bool {
+    const at = keyboardAt(win) orelse return true;
+    return c.gtk_widget_is_ancestor(at, win.toasts.box) == 0;
+}
+
+fn selectionDrawn(win: *Window) bool {
+    const row = c.gtk_list_box_get_selected_row(@ptrCast(win.palette.list)) orelse return false;
+    return c.gtk_widget_get_height(@ptrCast(row)) > 0;
+}
+
+fn boundsAt(win: *Window, widget: *c.GtkWidget) !c.graphene_rect_t {
+    return test_rig.boundsIn(widget, c.gtk_widget_get_parent(win.toasts.box).?);
+}
+
+fn middle(win: *Window, widget: *c.GtkWidget) !f32 {
+    const at = try boundsAt(win, widget);
+    return at.origin.y + at.size.height / 2;
+}
+
+fn expectInside(win: *Window, widget: *c.GtkWidget) !void {
+    const content = c.gtk_widget_get_parent(win.toasts.box).?;
+    const at = try boundsAt(win, widget);
+    try testing.expect(at.origin.x >= 0);
+    try testing.expect(at.origin.x + at.size.width <= @as(f32, @floatFromInt(c.gtk_widget_get_width(content))));
+    try testing.expect(at.size.width > 0);
+}
+
+fn layoutOf(label: *c.GtkWidget) *c.PangoLayout {
+    return c.gtk_label_get_layout(@ptrCast(label)).?;
+}
+
+fn folding(rig: *test_rig.Rig, pointer: test_pointer.Pointer) !void {
+    const win = rig.win.?;
+    const term = try rig.newSession();
+    const keyboard = rig.keyboard();
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const ask: forwards.Ask = .{ .host = @fromBackingInt(std.math.maxInt(u32)), .session = term.pane.session, .target = "http://localhost:54545", .url = "https://sign.invalid/authorize", .sign_in = .{ .block = null, .seen = true } };
+    const taken: forwards.Why = .{ .ended = "Error: listen tcp 127.0.0.1:54545: bind: address already in use" };
+    const sign_in = try forwards.notStarted(a, 1, "studio", ask, taken);
+    const link = try forwards.notStarted(a, 2, "studio", .{ .host = ask.host, .session = ask.session, .target = "http://localhost:3000" }, .late);
+    try testing.expect(keyboardAt(win) == term.area);
+
+    win.toasts.show(sign_in);
+    try laidOut(win);
+    try test_rig.framesRest(win);
+    const row = win.toasts.rowOf(sign_in.key).?;
+    try testing.expect(isShut(row));
+    try testing.expectEqualStrings("pan-end-symbolic", iconName(row.fold));
+    try testing.expectEqualStrings("Expand", tooltip(row.fold));
+    const small = try boundsOf(win, sign_in.key);
+    try testing.expectApproxEqAbs(@as(f32, 44), small.size.height, 2);
+
+    try pointer.click(row.icon);
+    try test_pointer.spinUntil(row, isOpen);
+    try test_rig.framesRest(win);
+    try testing.expectEqual(@as(?*c.GtkWidget, term.area), keyboardAt(win));
+    try testing.expectEqualStrings("pan-down-symbolic", iconName(row.fold));
+    try testing.expectEqualStrings("Collapse", tooltip(row.fold));
+    const open = try boundsOf(win, sign_in.key);
+    try testing.expectApproxEqAbs(small.origin.y + small.size.height, open.origin.y + open.size.height, 0.5);
+    try testing.expect(open.origin.y < small.origin.y);
+    const title_line = try middle(win, row.title);
+    try testing.expectApproxEqAbs(title_line, try middle(win, row.buttons[0]), 1);
+    try testing.expectApproxEqAbs(title_line, try middle(win, row.close), 1);
+    try testing.expectApproxEqAbs(title_line, try middle(win, row.icon), 1);
+    try testing.expectApproxEqAbs(title_line, try middle(win, row.fold), 1);
+    try test_rig.Pixels.save(win.window, "toast-open.png");
+
+    try pointer.click(row.body);
+    try test_pointer.spinUntil(row, isShut);
+    try pointer.click(row.fold);
+    try test_pointer.spinUntil(row, isOpen);
+    try testing.expectEqual(@as(?*c.GtkWidget, term.area), keyboardAt(win));
+
+    win.toasts.show(link);
+    try laidOut(win);
+    try test_rig.framesRest(win);
+    const wide_at = try boundsOf(win, sign_in.key);
+    const narrow_at = try boundsOf(win, link.key);
+    try testing.expect(narrow_at.size.width < wide_at.size.width - 8);
+    try testing.expectApproxEqAbs(wide_at.origin.x + wide_at.size.width, narrow_at.origin.x + narrow_at.size.width, 0.5);
+    win.toasts.dismiss(sign_in.key);
+
+    var heard: Watch = .{ .window = win.window };
+    heard.start(win);
+    defer heard.stop();
+    const link_row = win.toasts.rowOf(link.key).?;
+    win.run(.{ .action = .notice_details });
+    try testing.expect(isOpen(link_row));
+    try testing.expectEqual(@as(?*c.GtkWidget, link_row.fold), keyboardAt(win));
+    try keyboard.hold("tab");
+    errdefer keyboard.lift("tab") catch {};
+    try test_pointer.spinUntil(win, keyboardLeftNotices);
+    try keyboard.lift("tab");
+
+    win.run(.{ .action = .notice_details });
+    try keyboard.press("escape");
+    try test_pointer.spinUntil(link_row, isShut);
+    try testing.expectEqual(@as(?*c.GtkWidget, term.area), keyboardAt(win));
+    win.toasts.dismiss(link.key);
+
+    win.toasts.show(sign_in);
+    try laidOut(win);
+    win.run(.{ .action = .notice_details });
+    const stays = win.toasts.rowOf(sign_in.key).?;
+    try testing.expectEqual(@as(?*c.GtkWidget, stays.buttons[0]), keyboardAt(win));
+    win.toasts.show(link);
+    win.toasts.dismiss(link.key);
+    try testing.expectEqual(@as(?*c.GtkWidget, stays.buttons[0]), keyboardAt(win));
+    win.toasts.dismiss(sign_in.key);
+
+    const far = "build-runner-with-a-very-long-name-that-goes-on-and-on.internal.example.invalid";
+    const long = try forwards.notStarted(a, 3, far, ask, .{ .ended = "Error: connecting to API control: Get \"https://studio-studio-studio-studio-studio-studio-studio-studio:8443/api/control/api/control/api/control\": EOF" });
+    win.toasts.show(long);
+    try laidOut(win);
+    try test_rig.framesRest(win);
+    const wide = win.toasts.rowOf(long.key).?;
+    try testing.expect(c.pango_layout_is_ellipsized(layoutOf(wide.title)) != 0);
+    try expectInside(win, wide.root);
+    try pointer.click(wide.icon);
+    try test_pointer.spinUntil(wide, isOpen);
+    try test_rig.framesRest(win);
+    try testing.expect(c.pango_layout_get_line_count(layoutOf(wide.title)) > 1);
+    try testing.expectEqual(@as(c_int, 0), c.pango_layout_is_ellipsized(layoutOf(wide.body)));
+    try expectInside(win, wide.root);
+    win.toasts.dismiss(long.key);
+
+    win.toasts.show(sign_in);
+    try laidOut(win);
+    try keyboard.press("ctrl+shift+p");
+    try rig.until(.{ .palette = .{ .win = win, .open = true } });
+    try keyboard.typeText("show notice details");
+    try rig.until(.{ .typed = .{ .win = win, .text = "show notice details" } });
+    try test_pointer.spinUntil(win, selectionDrawn);
+    try keyboard.hold("return");
+    errdefer keyboard.lift("return") catch {};
+    try heard.hear(test_keyboard.code("return") + 8, 20);
+    try keyboard.lift("return");
+    const kept = win.toasts.rowOf(sign_in.key) orelse return error.TestNoNotice;
+    try testing.expectEqual(@as(?*c.GtkWidget, kept.buttons[0]), keyboardAt(win));
+    try keyboard.press("return");
+    try rig.until(.{ .toast = .{ .win = win, .key = sign_in.key, .present = false } });
+    try testing.expectEqual(@as(?*c.GtkWidget, term.area), keyboardAt(win));
+}
+
+test "toasts sit 12 px from the window's corner at the Notification Position, the newest nearest the edge, in the theme's panel, text, muted, warning and error colours in a light and a dark scheme; a button, the close x and Dismiss Notice each close one; a toast slides in and, leaving, stays in its place and takes no press until it has gone, the same notice shown again keeping its row; with Animation Style off both are at once; a forward's notice is small until a click opens it upwards without taking the pane's keyboard, and inside the window however long its words; Show Notice Details gives the newest such notice the keyboard, which a held Tab moves on, a newer notice leaves there, and Escape and Try Again give back to the pane, the Return that picked it in the palette pressing nothing while held" {
+    const rig = try test_rig.Rig.openWith("", .{ .fresh_prefs = true, .keyboard = true });
     defer rig.close();
     const win = rig.win.?;
     win.toasts.show(problems);
@@ -94,6 +265,7 @@ test "toasts sit 12 px from the window's corner at the Notification Position, th
     try testing.expect(!shows(win, failed.key));
     try testing.expect(shows(win, problems.key));
     try testing.expect(win.toasts.rowOf(failed.key) == null);
+    try testing.expect(c.gtk_widget_get_visible(win.toasts.rowOf(problems.key).?.fold) == 0);
 
     const pointer = try test_pointer.Pointer.start(win.window);
     defer pointer.stop();
@@ -117,6 +289,8 @@ test "toasts sit 12 px from the window's corner at the Notification Position, th
     try pointer.click(win.toasts.rowOf(.update).?.buttons[0]);
     try opened.wait(1);
     try testing.expectEqualStrings(@import("../desk/fixture.zig").release_newest, opened.urls.items[0]);
+
+    try folding(rig, pointer);
 
     win.toasts.show(problems);
     win.toasts.show(failed);

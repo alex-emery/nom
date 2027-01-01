@@ -121,7 +121,6 @@ pub const DownReason = enum {
             error.SshLogin => .ssh_login,
             error.SshLoginUnfinished => .ssh_login_unfinished,
             error.SshAnswerRefused => .ssh_answer_refused,
-            error.SshCancelled => .ssh_cancelled,
             error.SshHostKey => .ssh_host_key,
             error.SshNoRex => .ssh_no_rex,
             error.SshNoServer => .ssh_no_server,
@@ -231,8 +230,6 @@ pub const Keepalive = struct {
         return .ping;
     }
 
-    /// Brings the next ping to now, to ask at once whether the link lived
-    /// through a down nom saw elsewhere.
     pub fn pingNow(self: *Keepalive, now_ms: i64) void {
         self.next_ping_ms = now_ms;
     }
@@ -247,7 +244,6 @@ pub const Keepalive = struct {
         self.waiting_since_ms = null;
     }
 
-    /// How long a wait may last before something is due, for poll.
     pub fn waitMs(self: Keepalive, now_ms: i64) i32 {
         const answer = if (self.waiting_since_ms) |since| since + answer_ms else self.next_ping_ms;
         return @intCast(@max(@min(self.next_ping_ms, answer) - now_ms, 0));
@@ -265,17 +261,11 @@ pub const Up = struct {
     client_id: []u8,
     host_id: []u8,
     api_revision: u32,
-    /// The welcome continued the client the last token named.
     resumed: bool = false,
-    /// session.bootstrap's answer, the connection's first, and its seq.
     bootstrap: []u8 = &.{},
     seq: u64 = 0,
 };
 
-/// What the first hello and bootstrap carry: the client label and the
-/// session to attach; `paused` starts the host disconnected, which never
-/// dials until resumeLink; `watch` is the entry whose stalls carry the
-/// host thread's state.
 pub const Start = struct { label: []const u8 = "", want: ?api.SessionId = null, paused: bool = false, watch: ?*watch.Entry = null, waits_ms: []const i64 = &backoff_ms };
 
 pub const Message = struct { text: []u8, rx_ns: u64 };
@@ -341,7 +331,6 @@ pub const Host = struct {
     resumed: bool = false,
     api_revision: u32 = control.api_revision,
 
-    /// Copies the tries; the thread starts dialling at once.
     pub fn create(a: std.mem.Allocator, tries: []const endpoint.Try, expect: Expect, wake: Wake, start: Start) !*Host {
         const self = try a.create(Host);
         errdefer a.destroy(self);
@@ -397,16 +386,11 @@ pub const Host = struct {
         self.line.retryNow(asked);
     }
 
-    /// Asks the link that is serving at once whether it lives, with a ping
-    /// (Keepalive.pingNow in serve); one that isn't serving drops the ask.
     pub fn pingNow(self: *Host) void {
         self.line.ping_now.store(true, .release);
         self.line.thread.poke();
     }
 
-    /// Ends the connection with a close that ends rex's client, forgets its
-    /// token, and rests, dialling nothing, until resumeLink. The thread
-    /// says `paused` once it rests.
     pub fn pause(self: *Host) void {
         self.line.paused.store(true, .release);
         self.line.thread.cut();
@@ -418,7 +402,7 @@ pub const Host = struct {
         self.line.thread.poke();
     }
 
-    pub fn answer(self: *Host, serial: u32, text: ?[]const u8, late: bool) void {
+    pub fn answer(self: *Host, serial: u32, text: []const u8, late: bool) void {
         const queues = self.line.shared.lock();
         const waits = queues.asked == serial;
         if (waits) queues.answer.put(text, late);
@@ -426,13 +410,20 @@ pub const Host = struct {
         if (waits) self.line.thread.poke();
     }
 
-    /// The session the next bootstrap attaches, or none.
+    pub fn cancelLogin(self: *Host) void {
+        const queues = self.line.shared.lock();
+        defer self.line.shared.unlock();
+        if (queues.login != .asked) return;
+        queues.login = .cancelled;
+        self.line.thread.end();
+        self.line.thread.poke();
+    }
+
     pub fn want(self: *Host, session: ?api.SessionId) void {
         self.line.shared.lock().want = session;
         self.line.shared.unlock();
     }
 
-    /// The client label the next hello carries.
     pub fn setLabel(self: *Host, label: []const u8) void {
         const fit = control.fitLabel(label);
         const queues = self.line.shared.lock();
@@ -441,8 +432,6 @@ pub const Host = struct {
         queues.label_len = @intCast(fit.len);
     }
 
-    /// Queues a request on the connection that is up, and returns its id;
-    /// null while the host is down (input is dropped).
     pub fn send(self: *Host, method: []const u8, payload_json: []const u8) ?u64 {
         const gen = self.up_gen orelse return null;
         const id = self.next_id;
@@ -460,7 +449,6 @@ pub const Host = struct {
         return id;
     }
 
-    /// Moves everything that arrived, in wire order, to out.
     pub fn take(self: *Host, out: *std.ArrayList(In)) !void {
         const queues = self.line.shared.lock();
         defer self.line.shared.unlock();
@@ -477,12 +465,11 @@ const Answer = struct {
     text: [ssh_tunnel.max_answer_bytes]u8 = undefined,
     len: usize = 0,
 
-    fn put(self: *Answer, text: ?[]const u8, late: bool) void {
+    fn put(self: *Answer, text: []const u8, late: bool) void {
         self.wipe();
-        self.given = if (text == null) .cancelled else if (late) .answered_late else .answered;
-        const said = text orelse return;
-        self.len = said.len;
-        @memcpy(self.text[0..said.len], said);
+        self.given = if (late) .answered_late else .answered;
+        self.len = text.len;
+        @memcpy(self.text[0..text.len], text);
     }
 
     fn wipe(self: *Answer) void {
@@ -507,16 +494,15 @@ const Line = struct {
     retries: std.atomic.Value(u32) = .init(0),
     retries_taken: u32 = 0,
     questions: u32 = 0,
-    expired: ?u64 = null,
-    /// Set by pingNow, cleared when serve starts: the link serving pings at once.
+    asked_try: usize = 0,
+    lost_answer: ?ssh_tunnel.Asked = null,
     ping_now: std.atomic.Value(bool) = .init(false),
-    /// Set by pause, cleared by resumeLink: the thread dials nothing.
     paused: std.atomic.Value(bool) = .init(false),
     watch: ?*watch.Entry = null,
     waits_ms: []const i64 = &backoff_ms,
     waiting: [endpoint.max_listed]?DownReason = @splat(null),
+    tunnels: [endpoint.max_listed]?ssh_tunnel.Tunnel = @splat(null),
     lost_try: usize = 0,
-    /// rex's last close reason for an incompatible revision.
     said: [In.Down.max_said]u8 = undefined,
     said_len: u8 = 0,
 
@@ -529,6 +515,7 @@ const Line = struct {
         label_len: u8 = 0,
         asked: ?u32 = null,
         answer: Answer = .{},
+        login: enum { none, asked, cancelled } = .none,
     };
 
     fn forgetToken(self: *Line) void {
@@ -548,10 +535,26 @@ const Line = struct {
 
     fn retried(self: *Line) bool {
         os.drain(self.thread.ends);
-        if (!self.retry_now.swap(false, .acq_rel)) return false;
-        if (self.retry_refused.swap(false, .acq_rel)) self.waiting = @splat(null);
+        const ended = self.cancelled();
+        if (!self.retry_now.swap(false, .acq_rel)) return ended;
+        if (self.retry_refused.swap(false, .acq_rel)) {
+            self.waiting = @splat(null);
+            self.closeTunnels(null);
+        }
         self.retries_taken = self.retries.load(.acquire);
         os.drain(self.thread.pipe);
+        return true;
+    }
+
+    fn cancelled(self: *Line) bool {
+        const queues = self.shared.lock();
+        const asked = queues.login == .cancelled;
+        if (asked) queues.login = .none;
+        self.shared.unlock();
+        if (!asked) return false;
+        self.waiting[self.asked_try] = .ssh_cancelled;
+        self.closeTunnel(self.asked_try);
+        self.lost_answer = null;
         return true;
     }
 
@@ -577,6 +580,7 @@ const Line = struct {
 
     fn run(self: *Line) void {
         if (self.watch) |e| e.bindThread();
+        defer self.closeTunnels(null);
         var backoff: Backoff = .{ .waits_ms = self.waits_ms };
         var down_since: ?i64 = null;
         var gen: u64 = 0;
@@ -584,7 +588,7 @@ const Line = struct {
             if (self.paused.load(.acquire)) {
                 self.rest();
                 self.waiting = @splat(null);
-                self.expired = null;
+                self.lost_answer = null;
                 backoff = .{ .waits_ms = self.waits_ms };
                 down_since = null;
                 continue;
@@ -611,6 +615,7 @@ const Line = struct {
                 down.said = self.said;
                 down.said_len = self.said_len;
             }
+            if (down.needs_retry) self.closeTunnels(null);
             self.push(.{ .down = down });
             if (!pressed) _ = backoff.waitUntil(if (down.needs_retry) null else retry_at, self);
         }
@@ -618,6 +623,9 @@ const Line = struct {
 
     fn rest(self: *Line) void {
         os.drain(self.thread.ends);
+        self.closeTunnels(null);
+        self.shared.lock().login = .none;
+        self.shared.unlock();
         self.forgetToken();
         self.push(.paused);
         while (self.paused.load(.acquire) and self.thread.sleep(-1)) {}
@@ -643,16 +651,17 @@ const Line = struct {
             self.lost_try = index;
             var prng = std.Random.DefaultPrng.init(os.monotonicNs());
             var conn: wsc.Connection = undefined;
-            const tunnel = self.reach(t, &conn, prng.random(), backoff, judged) catch |err| {
+            self.reach(t, index, &conn, prng.random(), backoff, judged) catch |err| {
+                self.linkEnded(index, .of(err));
                 if (err == error.Stopping) return null;
                 last = DownReason.of(err);
                 if (last.holdsHost()) return last;
                 if (!last.retried()) self.waiting[index] = last;
                 continue;
             };
-            defer if (tunnel) |held| held.close();
             defer conn.deinit();
             const up_gen = self.hello(&conn.client, index, gen) catch |err| {
+                self.linkEnded(index, .of(err));
                 if (err == error.Stopping) return null;
                 last = DownReason.of(err);
                 if (last.holdsHost()) return last;
@@ -661,7 +670,11 @@ const Line = struct {
             backoff.up(os.now());
             _ = self.stats.ups.fetchAdd(1, .monotonic);
             self.stats.up_since.set(os.monotonicNs());
-            return self.serve(&conn.client, up_gen);
+            self.closeTunnels(index);
+            const reason = self.serve(&conn.client, up_gen);
+            self.retry_refused.store(false, .release);
+            self.linkEnded(index, reason);
+            return reason;
         }
         for (self.waiting, 0..) |waiting, index| if (waiting) |reason| {
             self.lost_try = index;
@@ -670,34 +683,52 @@ const Line = struct {
         return last;
     }
 
-    fn reach(self: *Line, t: endpoint.Try, conn: *wsc.Connection, random: std.Random, backoff: *Backoff, judged: bool) !?ssh_tunnel.Tunnel {
-        const tunnel: ?ssh_tunnel.Tunnel = switch (t) {
-            .ssh => |address| try self.openTunnel(address, backoff, if (judged) null else backoff.failedAt()),
-            .unix, .tcp => null,
-        };
-        errdefer if (tunnel) |held| held.close();
+    fn reach(self: *Line, t: endpoint.Try, index: usize, conn: *wsc.Connection, random: std.Random, backoff: *Backoff, judged: bool) !void {
+        if (t == .ssh) try self.openTunnel(index, t.ssh, backoff, if (judged) null else backoff.failedAt());
         const failed_at = if (judged) null else backoff.failedAt();
         try dialWs(self.alloc, t, conn, random, control.path, control.subprotocol, &self.thread, 1 << 20, failed_at);
-        return tunnel;
     }
 
-    fn openTunnel(self: *Line, address: []const u8, backoff: *Backoff, failed_at: ?i64) !ssh_tunnel.Tunnel {
-        var opening: ssh_tunnel.Attempt = .{ .until_ms = os.now() + before(failed_at, ssh_open_ms), .expired = self.expired };
+    fn openTunnel(self: *Line, index: usize, address: []const u8, backoff: *Backoff, failed_at: ?i64) !void {
+        const helper_redials = self.tunnels[index] != null and self.tries.len == 1;
+        var opening: ssh_tunnel.Attempt = .{ .until_ms = if (helper_redials) failed_at orelse std.math.maxInt(i64) else os.now() + before(failed_at, ssh_open_ms), .lost = self.lost_answer };
         defer {
             if (opening.login_waits) self.login(null);
             if (opening.question != null) self.question(null);
             opening.close(os.now());
             backoff.hold(opening.held_ms);
-            self.expired = opening.expired;
+            self.lost_answer = opening.lost;
         }
-        return ssh_tunnel.open(self.alloc, address, &self.thread, &opening, self);
+        if (self.tunnels[index]) |*held| {
+            errdefer if (!held.outlivesLink() or opening.waits()) self.closeTunnel(index);
+            try held.awaitReady(self.alloc, &self.thread, &opening, self);
+        } else self.tunnels[index] = try ssh_tunnel.open(self.alloc, address, &self.thread, &opening, self);
+    }
+
+    fn linkEnded(self: *Line, index: usize, reason: DownReason) void {
+        const held = if (self.tunnels[index]) |*tunnel| tunnel else return;
+        if (!held.outlivesLink()) return self.closeTunnel(index);
+        held.stalled = reason == .timed_out and held.state == .ready;
+    }
+
+    fn closeTunnel(self: *Line, index: usize) void {
+        if (self.tunnels[index]) |*held| held.close();
+        self.tunnels[index] = null;
+    }
+
+    fn closeTunnels(self: *Line, but: ?usize) void {
+        for (0..self.tunnels.len) |index| if (index != but) self.closeTunnel(index);
     }
 
     pub fn question(self: *Line, heard: ?ssh_tunnel.Question) void {
-        if (heard != null) self.questions += 1;
+        if (heard != null) {
+            self.questions += 1;
+            self.asked_try = self.lost_try;
+        }
         const queues = self.shared.lock();
         queues.answer.wipe();
         queues.asked = if (heard != null) self.questions else null;
+        if (heard != null and queues.login == .none) queues.login = .asked;
         self.shared.unlock();
         self.push(.{ .question = if (heard) |asked| .{ .serial = self.questions, .try_index = self.lost_try, .asked = asked } else null });
     }
@@ -708,7 +739,6 @@ const Line = struct {
         const given = queues.answer.given orelse return null;
         defer queues.answer.wipe();
         queues.asked = null;
-        if (given == .cancelled) return .cancelled;
         try std.json.Stringify.value(.{ .type = "answer", .id = id, .text = queues.answer.text[0..queues.answer.len] }, .{}, out);
         try out.writeByte('\n');
         return given;
@@ -718,8 +748,6 @@ const Line = struct {
         self.push(.{ .login = heard });
     }
 
-    /// Says hello, with the last token and the client label, then asks
-    /// session.bootstrap first; up with its answer. Returns the connection's gen.
     fn hello(self: *Line, client: *wsc.Client, try_index: usize, gen: *u64) !u64 {
         var label: [control.max_label_bytes]u8 = undefined;
         const queues = self.shared.lock();
@@ -794,6 +822,7 @@ const Line = struct {
         const queues = self.shared.lock();
         for (queues.outbox.items) |o| self.alloc.free(o.text);
         queues.outbox.clearRetainingCapacity();
+        queues.login = .none;
         self.shared.unlock();
         const bootstrap = try self.alloc.dupe(u8, answer.body);
         errdefer self.alloc.free(bootstrap);
@@ -870,8 +899,6 @@ const Line = struct {
     }
 };
 
-/// session.bootstrap's request: every event, the wanted session attached
-/// (or none), and tickets for its terminals' data connections.
 fn bootstrapRequest(a: std.mem.Allocator, want: ?api.SessionId) ![]u8 {
     var one: [1]api.SessionId = undefined;
     const ids: []const api.SessionId = if (want) |w| blk: {
@@ -888,12 +915,14 @@ fn bootstrapRequest(a: std.mem.Allocator, want: ?api.SessionId) ![]u8 {
 }
 
 const SystemClock = struct {
-    fn mono(_: *SystemClock) i64 {
-        return os.now();
+    ahead_ms: std.atomic.Value(i64) = .init(0),
+
+    fn mono(self: *SystemClock) i64 {
+        return os.now() + self.ahead_ms.load(.monotonic);
     }
 };
 
-var clock_state: SystemClock = .{};
+pub var clock_state: SystemClock = .{};
 pub const system_clock: wsc.Clock = .init(&clock_state, SystemClock.mono);
 
 pub fn dialWs(a: std.mem.Allocator, t: endpoint.Try, conn: *wsc.Connection, random: std.Random, path: []const u8, subprotocol: []const u8, thread: *const Thread, max_message_bytes: usize, failed_at: ?i64) !void {
@@ -961,7 +990,6 @@ pub fn startWorker(comptime T: type, comptime run: fn (*T) void, a: std.mem.Allo
     return self;
 }
 
-/// Sends HELLO and takes the first reply: WELCOME, or a reject as an error.
 pub fn acceptData(conn: anytype, ticket: [16]u8) !void {
     try conn.sendBinary(&data.encodeHello(ticket));
     switch (try conn.receive()) {
@@ -1526,7 +1554,7 @@ test "a login ssh waits on ends with its attempt, at a Retry and at a pause, and
     try testing.expect(!down.failed);
 }
 
-test "a question ssh asks takes one answer, for its own serial, wiped once it is sent; a refusal or a cancel after it waits for a Retry, and a Retry ends the question; after a late answer ssh can't connect after, the next attempt's question says the login timed out, until a disconnect" {
+test "a question ssh asks takes one answer, for its own serial, wiped once it is sent; a refusal waits for a Retry, and a Retry ends the question; a cancel ends the login, with its helper, while the question waits, once it is answered and between tries, and holds only the address that asked, but does nothing to a host that is up; after an answer ssh can't connect after, the next attempt's question says the login timed out if it was late, else that the connection dropped, until a cancel or a disconnect; a helper given an answer stays across dropped and frozen links, a network change and a later question, and a changed host key, Retry, a cancel, a pause and the host's removal each end it, while one that asked nothing is replaced at each drop" {
     var fake = try test_data.FakeRex.install();
     defer fake.remove();
     var wake = try os.pipe2(.{ .NONBLOCK = true, .CLOEXEC = true });
@@ -1550,12 +1578,159 @@ test "a question ssh asks takes one answer, for its own serial, wiped once it is
     try test_data.awaitHeard(h, wake, &heard, "1d2");
     h.retryNow(.by_person);
     try test_data.awaitHeard(h, wake, &heard, "1d2,3");
-    h.answer(3, null, false);
-    try test_data.awaitHeard(h, wake, &heard, "1d2,3,d");
+    h.cancelLogin();
+    try test_data.awaitHeard(h, wake, &heard, "1d2,3,c");
     try testing.expect(!test_log.readyWithin(wake[0], 100));
     try testing.expectEqual(@as(usize, 3), try fake.starts(asks));
 
-    const late = try Host.create(testing.allocator, &.{.{ .ssh = "ssh://drops.invalid" }}, .{}, .{ .ctx = &wake, .func = test_data.pipeWake }, .{ .waits_ms = &.{60_000} });
+    const kept = try Host.create(testing.allocator, &.{.{ .ssh = "ssh://keeps.invalid" }}, .{}, .{ .ctx = &wake, .func = test_data.pipeWake }, .{ .waits_ms = &.{20} });
+    defer kept.destroy();
+    heard.clearRetainingCapacity();
+    try test_data.awaitHeard(kept, wake, &heard, "1");
+    kept.answer(1, "x", false);
+    try test_data.awaitHeard(kept, wake, &heard, "1!");
+    kept.cancelLogin();
+    try test_data.awaitHeard(kept, wake, &heard, "1!.c");
+    try testing.expect(try fake.gone("helper"));
+    kept.cancelLogin();
+    try testing.expect(!test_log.readyWithin(wake[0], 100));
+
+    const drops = "ssh://drops.invalid";
+    const far = "ssh://far.invalid";
+    const between = try Host.create(testing.allocator, &.{ .{ .ssh = drops }, .{ .ssh = far } }, .{}, .{ .ctx = &wake, .func = test_data.pipeWake }, .{ .waits_ms = &.{60_000} });
+    defer between.destroy();
+    heard.clearRetainingCapacity();
+    try test_data.awaitHeard(between, wake, &heard, "1");
+    between.answer(1, "x", false);
+    try test_data.awaitHeard(between, wake, &heard, "1d");
+    between.cancelLogin();
+    try test_data.awaitHeard(between, wake, &heard, "1dc");
+    try testing.expectEqual(@as(usize, 1), try fake.starts(drops));
+    try testing.expectEqual(@as(usize, 2), try fake.starts(far));
+    between.retryNow(.by_person);
+    try test_data.awaitHeard(between, wake, &heard, "1dc2");
+
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const address = try std.Io.net.UnixAddress.init(try std.fs.path.join(arena.allocator(), &.{ fake.dir, "s" }));
+    var server = try address.listen(os.io(), .{});
+    defer server.socket.close(os.io());
+    const served = try Host.create(testing.allocator, &.{.{ .ssh = "ssh://serves.invalid" }}, .{}, .{ .ctx = &wake, .func = test_data.pipeWake }, .{ .waits_ms = &.{20} });
+    defer served.destroy();
+    heard.clearRetainingCapacity();
+    try test_data.awaitHeard(served, wake, &heard, "1");
+    served.answer(1, "x", false);
+    const link = try test_data.bringUp(arena.allocator(), &server, served, wake);
+    served.cancelLogin();
+    link.close(os.io());
+    try test_data.awaitHeard(served, wake, &heard, "1d2");
+
+    const stays = "ssh://stays.invalid";
+    const back = "{\"type\":\"state\",\"state\":\"ready\",\"mode\":\"forward\"}\n";
+    const signed_in = try Host.create(testing.allocator, &.{.{ .ssh = stays }}, .{}, .{ .ctx = &wake, .func = test_data.pipeWake }, .{ .waits_ms = &.{20} });
+    var listed = true;
+    defer if (listed) signed_in.destroy();
+    heard.clearRetainingCapacity();
+    try test_data.awaitHeard(signed_in, wake, &heard, "1");
+    signed_in.answer(1, "x", false);
+    for (0..2) |_| {
+        const up = try test_data.bringUp(arena.allocator(), &server, signed_in, wake);
+        try fake.say(test_data.FakeRex.reconnecting("connect"));
+        signed_in.retryNow(.by_person);
+        up.close(os.io());
+        try testing.expect(!test_log.readyWithin(server.socket.handle, 200));
+        signed_in.retryNow(.by_wake);
+        try testing.expect(!test_log.readyWithin(server.socket.handle, 100));
+        try testing.expectEqual(@as(usize, 1), try fake.starts(stays));
+        try fake.say(back);
+    }
+    const frozen = try test_data.bringUp(arena.allocator(), &server, signed_in, wake);
+    for (0..50) |_| {
+        signed_in.pingNow();
+        if (test_log.readyWithin(frozen.socket.handle, 100)) break;
+    } else return error.TestNeverPinged;
+    try testing.expect(!try fake.childEnded(0));
+    _ = clock_state.ahead_ms.fetchAdd(Keepalive.answer_ms, .monotonic);
+    defer clock_state.ahead_ms.store(0, .monotonic);
+    signed_in.pingNow();
+    heard.clearRetainingCapacity();
+    try test_data.awaitHeard(signed_in, wake, &heard, "d");
+    try testing.expect(try fake.childEnded(5000));
+    try testing.expect(!test_log.readyWithin(server.socket.handle, 200));
+    try testing.expect(!try fake.gone("helper"));
+    try fake.say(test_data.FakeRex.reconnecting("connect") ++ "{\"type\":\"prompt\",\"id\":\"9\",\"kind\":\"secret\",\"text\":\"code:\",\"pid\":4}\n");
+    frozen.close(os.io());
+    try test_data.awaitHeard(signed_in, wake, &heard, "d2");
+    try fake.tmp.dir.writeFile(os.io(), .{ .sub_path = "after_answer", .data = test_data.FakeRex.reconnecting("other") ++ "{\"type\":\"prompt\",\"id\":\"10\",\"kind\":\"secret\",\"text\":\"code:\",\"pid\":5}\n" });
+    signed_in.answer(2, "x", true);
+    heard.clearRetainingCapacity();
+    try test_data.awaitHeard(signed_in, wake, &heard, "3t");
+    try fake.tmp.dir.writeFile(os.io(), .{ .sub_path = "after_answer", .data = "{\"type\":\"prompt\",\"id\":\"11\",\"kind\":\"secret\",\"text\":\"code:\",\"pid\":6}\n{\"type\":\"done\",\"id\":\"11\"}\n" });
+    signed_in.answer(3, "x", true);
+    heard.clearRetainingCapacity();
+    try test_data.awaitHeard(signed_in, wake, &heard, "4t,");
+    signed_in.retryNow(.by_wake);
+    try testing.expect(!test_log.readyWithin(server.socket.handle, 100));
+    try testing.expectEqual(@as(usize, 1), try fake.starts(stays));
+    try fake.say(back);
+    const last = try test_data.bringUp(arena.allocator(), &server, signed_in, wake);
+    try fake.say(test_data.FakeRex.reconnecting("host_key"));
+    last.close(os.io());
+    var ends: std.ArrayList(In.Down) = .empty;
+    defer ends.deinit(testing.allocator);
+    while ((try test_data.nthDown(signed_in, wake, &ends, ends.items.len)).reason != .ssh_host_key) {}
+    try testing.expect(try fake.gone("helper"));
+
+    signed_in.retryNow(.by_person);
+    heard.clearRetainingCapacity();
+    try test_data.awaitHeard(signed_in, wake, &heard, "5");
+    signed_in.answer(5, "x", false);
+    const dropped = try test_data.bringUp(arena.allocator(), &server, signed_in, wake);
+    const waiting = try fake.pid("helper");
+    try fake.say(test_data.FakeRex.reconnecting("connect"));
+    heard.clearRetainingCapacity();
+    dropped.close(os.io());
+    try test_data.awaitHeard(signed_in, wake, &heard, "d");
+    signed_in.retryNow(.by_person);
+    try test_data.awaitHeard(signed_in, wake, &heard, "d6");
+    try testing.expect(test_data.FakeRex.exited(waiting));
+    signed_in.answer(6, "x", false);
+    const resting = try test_data.bringUp(arena.allocator(), &server, signed_in, wake);
+    defer resting.close(os.io());
+    signed_in.pause();
+    try test_data.awaitIn(signed_in, wake, .paused);
+    try testing.expect(try fake.gone("helper"));
+    signed_in.resumeLink();
+    heard.clearRetainingCapacity();
+    try test_data.awaitHeard(signed_in, wake, &heard, "7");
+    signed_in.answer(7, "x", false);
+    const removed = try test_data.bringUp(arena.allocator(), &server, signed_in, wake);
+    defer removed.close(os.io());
+    signed_in.destroy();
+    listed = false;
+    try testing.expect(try fake.gone("helper"));
+
+    const both = try Host.create(testing.allocator, &.{ .{ .ssh = stays }, .{ .ssh = "ssh://away" } }, .{}, .{ .ctx = &wake, .func = test_data.pipeWake }, .{ .waits_ms = &.{20} });
+    heard.clearRetainingCapacity();
+    try test_data.awaitHeard(both, wake, &heard, "1");
+    both.answer(1, "x", false);
+    const greeting = try server.accept(os.io());
+    defer greeting.close(os.io());
+    both.cancelLogin();
+    heard.clearRetainingCapacity();
+    try test_data.awaitHeard(both, wake, &heard, "c");
+    try testing.expect(try fake.gone("helper"));
+    both.destroy();
+
+    const keyed = try Host.create(testing.allocator, &.{.{ .ssh = "ssh://keyed" }}, .{}, .{ .ctx = &wake, .func = test_data.pipeWake }, .{ .waits_ms = &.{20} });
+    defer keyed.destroy();
+    for (1..3) |logins| {
+        const up = try test_data.bringUp(arena.allocator(), &server, keyed, wake);
+        try testing.expectEqual(logins, try fake.starts("ssh://keyed"));
+        up.close(os.io());
+    }
+
+    const late = try Host.create(testing.allocator, &.{.{ .ssh = drops }}, .{}, .{ .ctx = &wake, .func = test_data.pipeWake }, .{ .waits_ms = &.{60_000} });
     defer late.destroy();
     heard.clearRetainingCapacity();
     try test_data.awaitHeard(late, wake, &heard, "1");
@@ -1566,13 +1741,14 @@ test "a question ssh asks takes one answer, for its own serial, wiped once it is
     late.answer(2, "x", false);
     try test_data.awaitHeard(late, wake, &heard, "1d2td");
     late.retryNow(.by_person);
-    try test_data.awaitHeard(late, wake, &heard, "1d2td3");
+    try test_data.awaitHeard(late, wake, &heard, "1d2td3x");
     late.answer(3, "x", true);
-    try test_data.awaitHeard(late, wake, &heard, "1d2td3d");
+    try test_data.awaitHeard(late, wake, &heard, "1d2td3xd");
     late.pause();
-    try test_data.awaitHeard(late, wake, &heard, "1d2td3dp");
+    try test_data.awaitHeard(late, wake, &heard, "1d2td3xdp");
+    late.cancelLogin();
     late.resumeLink();
-    try test_data.awaitHeard(late, wake, &heard, "1d2td3dp4");
+    try test_data.awaitHeard(late, wake, &heard, "1d2td3xdp4");
 }
 
 test "a host started paused dials nothing and says paused, dials once resumed, and a pause ends its connection and rests it again; a pause and a destroy end one whose peer reads nothing at once, its socket full" {
@@ -1589,7 +1765,6 @@ test "a host started paused dials nothing and says paused, dials once resumed, a
     try testing.expect(!test_log.readyWithin(server.socket.handle, 250));
     h.resumeLink();
     try testing.expect(test_log.readyWithin(server.socket.handle, 5000));
-    // The peer never answers the upgrade: pausing still ends the attempt and rests the thread.
     h.pause();
     try test_data.awaitIn(h, wake, .paused);
     var unanswered = try server.accept(os.io());
@@ -1625,7 +1800,6 @@ test "a TLS handshake the server never answers ends at once when the host is des
     defer server.socket.close(os.io());
     const port = server.socket.address.getPort();
     const h = try Host.create(testing.allocator, &.{.{ .tcp = .{ .host = "127.0.0.1", .port = port, .tls = true } }}, .{}, .{ .func = test_data.noWake }, .{});
-    // The kernel takes the connection, and the ClientHello waits unanswered.
     try testing.expect(test_log.readyWithin(server.socket.handle, 5000));
     const t0 = os.now();
     h.destroy();
@@ -1640,7 +1814,6 @@ test "a listed try refuses the window's own host and a host other than listed" {
     try (Expect{}).check("anything");
     try testing.expectEqual(DownReason.unknown_host, DownReason.of(error.UnknownHost));
     try testing.expectEqualStrings("no host by that name", DownReason.unknown_host.phrase());
-    // Refused, the client ends and its token goes; a broken link keeps it.
     try testing.expect(!DownReason.of(error.OtherHost).linkBroke() and !DownReason.of(error.MalformedMessage).linkBroke());
     try testing.expect(DownReason.of(error.EndOfStream).linkBroke() and DownReason.of(error.ReadTimedOut).linkBroke());
     const cases = [_]struct { err: anyerror, want: DownReason }{
@@ -1654,7 +1827,6 @@ test "a listed try refuses the window's own host and a host other than listed" {
         .{ .err = error.SshUnreachable, .want = .ssh_unreachable },
         .{ .err = error.SshLogin, .want = .ssh_login },
         .{ .err = error.SshAnswerRefused, .want = .ssh_answer_refused },
-        .{ .err = error.SshCancelled, .want = .ssh_cancelled },
         .{ .err = error.SshHostKey, .want = .ssh_host_key },
         .{ .err = error.SshNoRex, .want = .ssh_no_rex },
         .{ .err = error.SshNoServer, .want = .ssh_no_server },

@@ -1,12 +1,12 @@
-//! Links in a terminal's viewport: OSC 8 spans, and plain URLs and paths found in a row's text, and the link or the word under a cell.
+//! Links in a terminal's viewport: OSC 8 spans, and plain URLs and paths found in a line's text over the rows the terminal wrapped it on, and the link or the word under a cell.
 const std = @import("std");
 const model = @import("model.zig");
 
-/// A link's cells on a visible row; x_end is the column after its last.
 pub const Span = struct {
     row: u16,
     x_start: u16,
     x_end: u16,
+    rows: u16 = 1,
 };
 
 /// The link under a cell; the caller owns url.
@@ -35,32 +35,50 @@ pub fn scan(a: std.mem.Allocator, text: []const u8, out: *std.ArrayList(Match)) 
     try paths(a, text, gap, text.len, out);
 }
 
-/// The link under visible cell (col, row): an OSC 8 span's target, else a
-/// plain URL or path on that row. A plain link that shares a cell with an
-/// OSC 8 span is the span's text, not a link of its own.
 pub fn at(a: std.mem.Allocator, v: *const model.Viewport, col: u16, row: u16) error{OutOfMemory}!?Link {
     if (col >= v.cols or row >= v.rows) return null;
     const y = v.visible_offset + @as(u32, row);
     for (v.hyperlinks[0..v.hyperlink_count]) |s| if (s.y == y and col >= s.x_start and col < s.x_end)
         return .{ .span = .{ .row = row, .x_start = s.x_start, .x_end = s.x_end }, .url = try a.dupe(u8, s.uri) };
-    const cells = v.visibleCells()[@as(usize, row) * v.cols ..][0..v.cols];
+    var first = row;
+    while (first > 0 and v.wraps[first - 1]) first -= 1;
+    var last = row;
+    while (last + 1 < v.rows and v.wraps[last]) last += 1;
+    const above: []const u8 = if (first == 0) v.wrapped_above orelse "" else "";
+    const cells = v.visibleCells()[@as(usize, first) * v.cols .. (@as(usize, last) + 1) * v.cols];
     var text: std.ArrayList(u8) = .empty;
     defer text.deinit(a);
+    try text.appendSlice(a, above);
     const offsets = try a.alloc(usize, cells.len);
     defer a.free(offsets);
     for (cells, offsets) |*cell, *offset| {
         offset.* = text.items.len;
         if (cell.width != 0) try text.appendSlice(a, cell.text());
     }
+    const shown = text.items.len;
+    if (last + 1 == v.rows) try text.appendSlice(a, v.wrapped_below orelse "");
     var matches: std.ArrayList(Match) = .empty;
     defer matches.deinit(a);
     try scan(a, text.items, &matches);
+    const hit = @as(usize, row - first) * v.cols + col;
+    const origin = (@as(u64, v.visible_offset) + first) * v.cols;
     for (matches.items) |m| {
+        if (m.to <= above.len or m.from >= shown) continue;
         const start = columnAt(offsets, m.from);
-        const end = columnAt(offsets, m.to - 1) + 1;
-        if (col < start or col >= end) continue;
-        for (v.hyperlinks[0..v.hyperlink_count]) |s| if (s.y == y and s.x_start < end and start < s.x_end) return null;
-        return .{ .span = .{ .row = row, .x_start = @intCast(start), .x_end = @intCast(end) }, .url = try a.dupe(u8, text.items[m.from..m.to]) };
+        const head = columnAt(offsets, m.to - 1);
+        const end = head + @max(cells[head].width, 1);
+        if (hit < start or hit >= end) continue;
+        for (v.hyperlinks[0..v.hyperlink_count]) |s| {
+            const line = @as(u64, s.y) * v.cols;
+            if (line + s.x_start < origin + end and origin + start < line + s.x_end) return null;
+        }
+        const tail = end - 1;
+        return .{ .span = .{
+            .row = @intCast(first + start / v.cols),
+            .x_start = @intCast(start % v.cols),
+            .x_end = @intCast(tail % v.cols + 1),
+            .rows = @intCast(tail / v.cols - start / v.cols + 1),
+        }, .url = try a.dupe(u8, text.items[m.from..m.to]) };
     }
     return null;
 }
@@ -151,7 +169,7 @@ fn wordBoundary(byte: u8) bool {
 }
 
 fn inWord(cell: *const model.Cell) bool {
-    return cell.len == 0 or !wordBoundary(cell.bytes[0]);
+    return cell.width == 0 or (cell.len > 0 and !wordBoundary(cell.bytes[0]));
 }
 
 fn isUrlByte(byte: u8) bool {
@@ -203,7 +221,7 @@ test "the scan finds web, mail and file URLs and paths at a word's start, and tr
     }
 }
 
-test "the link under a cell: a plain URL over every column it covers, wide cells too; an OSC 8 span's target, which wins over a plain URL it shares cells with; and the word under one, without its quotes, brackets, punctuation or anything from its first colon" {
+test "the link under a cell: a plain URL over every column it covers, wide cells too; one wrapped over rows or out of view whole, but not over a line's end; an OSC 8 span's target, which wins over a plain URL it shares cells with; and the word under one, without its quotes, brackets, punctuation or anything from its first colon, and none on a cell with no text" {
     const a = testing.allocator;
     // Scrolled back a row: the spans' rows count from the buffer's start.
     var view = try model.Viewport.init(a, .{ .cols = 40, .rows = 2, .visible_offset = 1 });
@@ -239,17 +257,77 @@ test "the link under a cell: a plain URL over every column it covers, wide cells
         try testing.expectEqualStrings(want, got.?.url);
         try testing.expectEqual(row.span, got.?.span);
     }
+    var wrapped = try model.Viewport.init(a, .{ .cols = 10, .rows = 12 });
+    defer wrapped.deinit();
+    for ([_][]const u8{ "https://ex", "ample.org/", "abc done", "go /tmp/aa", "bb and /va", "r/log", "see /tmp/", "日本 end", "https://os", "c.example", "https://t.", "example x" }, 0..) |text, y|
+        test_term.put(&wrapped, y, 0, text);
+    for ([_]usize{ 0, 1, 4, 6, 8, 10 }) |y| wrapped.wraps[y] = true;
+    wrapped.buffer_cells[6 * 10 + 9].len = 0;
+    try wrapped.ensureHyperlinks(a, 1);
+    wrapped.hyperlinks[0] = .{ .x_start = 0, .x_end = 2, .y = 9, .uri = try a.dupe(u8, "https://target.example") };
+    wrapped.hyperlink_count = 1;
+    const three: Span = .{ .row = 0, .x_start = 0, .x_end = 3, .rows = 3 };
+    const path: Span = .{ .row = 4, .x_start = 7, .x_end = 5, .rows = 2 };
+    const wide: Span = .{ .row = 6, .x_start = 4, .x_end = 4, .rows = 2 };
+    const two: Span = .{ .row = 10, .x_start = 0, .x_end = 7, .rows = 2 };
+    for ([_]struct { col: u16, row: u16, want: ?[]const u8, span: Span = undefined }{
+        .{ .col = 0, .row = 0, .want = "https://example.org/abc", .span = three },
+        .{ .col = 5, .row = 1, .want = "https://example.org/abc", .span = three },
+        .{ .col = 2, .row = 2, .want = "https://example.org/abc", .span = three },
+        .{ .col = 3, .row = 2, .want = null },
+        .{ .col = 9, .row = 3, .want = "/tmp/aa", .span = .{ .row = 3, .x_start = 3, .x_end = 10 } },
+        .{ .col = 0, .row = 4, .want = null },
+        .{ .col = 7, .row = 4, .want = "/var/log", .span = path },
+        .{ .col = 4, .row = 5, .want = "/var/log", .span = path },
+        .{ .col = 4, .row = 6, .want = "/tmp/日本", .span = wide },
+        .{ .col = 9, .row = 6, .want = "/tmp/日本", .span = wide },
+        .{ .col = 3, .row = 7, .want = "/tmp/日本", .span = wide },
+        .{ .col = 0, .row = 8, .want = null },
+        .{ .col = 5, .row = 9, .want = null },
+        .{ .col = 0, .row = 9, .want = "https://target.example", .span = .{ .row = 9, .x_start = 0, .x_end = 2 } },
+        .{ .col = 0, .row = 10, .want = "https://t.example", .span = two },
+        .{ .col = 6, .row = 11, .want = "https://t.example", .span = two },
+    }) |row| {
+        errdefer std.debug.print("wrapped at ({d}, {d})\n", .{ row.col, row.row });
+        const got = try at(a, &wrapped, row.col, row.row);
+        defer if (got) |held| a.free(held.url);
+        const want = row.want orelse {
+            try testing.expect(got == null);
+            continue;
+        };
+        try testing.expectEqualStrings(want, got.?.url);
+        try testing.expectEqual(row.span, got.?.span);
+    }
+    var cells: [10]model.Cell = undefined;
+    var wraps = [_]bool{true};
+    var middle: model.Viewport = .{ .cols = 10, .rows = 1, .buffer_cells = &cells, .wraps = &wraps };
+    for ([_]struct { col: u16 = 0, shown: []const u8 = "ample.org/", above: ?[:0]const u8 = null, below: ?[:0]const u8 = null, want: ?[]const u8 }{
+        .{ .above = "go https://ex", .below = "abc done", .want = "https://example.org/abc" },
+        .{ .shown = "plain text", .above = "https://a.example ", .want = null },
+        .{ .col = 9, .shown = "plain text", .below = " https://b.example", .want = null },
+    }) |case| {
+        errdefer std.debug.print("off view: \"{?s}\" then \"{?s}\"\n", .{ case.above, case.below });
+        test_term.put(&middle, 0, 0, case.shown);
+        middle.wrapped_above = case.above;
+        middle.wrapped_below = case.below;
+        const got = try at(a, &middle, case.col, 0);
+        defer if (got) |held| a.free(held.url);
+        try testing.expectEqualDeep(case.want, if (got) |held| @as(?[]const u8, held.url) else null);
+        if (got) |held| try testing.expectEqual(Span{ .row = 0, .x_start = 0, .x_end = 10 }, held.span);
+    }
     var screen = try model.Viewport.init(a, .{ .cols = 40, .rows = 4 });
     defer screen.deinit();
     test_term.put(&screen, 0, 0, "notes.md  src/a.zig:3  -rf");
     test_term.put(&screen, 1, 0, "Update(src/a.zig) \"in b.zig\" p=c.zig|d");
     test_term.put(&screen, 2, 0, "a.zig:12:3: e.zig:const see f.md.");
     test_term.put(&screen, 3, 0, "日本.txt `g.sh` [h.c] :7");
+    screen.buffer_cells[26].len = 0;
     const words = [_]struct { col: u16, row: u16, want: ?[]const u8 }{
         .{ .col = 0, .row = 0, .want = "notes.md" },
         .{ .col = 8, .row = 0, .want = null },
         .{ .col = 20, .row = 0, .want = "src/a.zig" },
         .{ .col = 24, .row = 0, .want = "-rf" },
+        .{ .col = 26, .row = 0, .want = null },
         .{ .col = 39, .row = 0, .want = null },
         .{ .col = 2, .row = 1, .want = "Update" },
         .{ .col = 10, .row = 1, .want = "src/a.zig" },

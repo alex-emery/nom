@@ -503,11 +503,7 @@ pub const Rig = struct {
         var path_buf: [512]u8 = undefined;
         const dir = std.mem.span(os.getenv("XDG_RUNTIME_DIR") orelse return error.TestNoRuntimeDir);
         const path = try std.fmt.bufPrintSentinel(&path_buf, "{s}/nom-probe.py", .{dir}, 0);
-        var err: ?*c.GError = null;
-        if (c.g_file_set_contents(path.ptr, probe_source.ptr, probe_source.len, &err) == 0) {
-            if (err) |held| c.g_error_free(held);
-            return error.TestProbeNotWritten;
-        }
+        try writeFile(path, probe_source);
         var line_buf: [600]u8 = undefined;
         self.write(term, try std.fmt.bufPrint(&line_buf, "python3 -I -B {s} {s}\r", .{ path, mode }));
         var ready_buf: [64]u8 = undefined;
@@ -940,6 +936,13 @@ pub fn enterText(win: *Window, text: [:0]const u8) void {
     c.g_signal_emit_by_name(win.palette.entry, "activate");
 }
 
+pub fn bindKeys(win: *Window, h: *store_mod.Host, text: []const u8) !void {
+    win.store.alloc.free(h.keymap_text);
+    h.keymap_text = try win.store.alloc.dupe(u8, text);
+    h.keymap_gen +%= 1;
+    win.refresh();
+}
+
 /// Writes `path` in place, truncated first, as an editor that doesn't
 /// replace the file does: config.toml, or the throwaway rex's init.lua at
 /// the path its keymap names.
@@ -1115,8 +1118,8 @@ pub const Releases = struct {
     };
 };
 
-pub fn rexOpen(other: *Rig, rig: *Rig, session: api.SessionId, block: api.BlockId, args: anytype) !void {
-    try other.call("client.perform", .{ .client_id = rig.host().client_id.?, .action = "client.url.open", .args = args, .session_id = session, .block_id = block });
+pub fn rexOpen(other: *Rig, h: *store_mod.Host, session: api.SessionId, block: api.BlockId, args: anytype) !void {
+    try other.call("client.perform", .{ .client_id = h.client_id.?, .action = "client.url.open", .args = args, .session_id = session, .block_id = block });
 }
 
 pub fn toastOf(win: *Window, key: desk_toasts.Key) ?desk_toasts.Toast {
@@ -1244,14 +1247,6 @@ pub fn expectIconsShown(win: *Window) !void {
 
 pub fn scriptsRan(win: *Window) bool {
     return win.scripts.items.len == 0;
-}
-
-pub fn typingRested(win: *Window) bool {
-    return win.keyless == .rested;
-}
-
-pub fn expectKeyboardNowhere(win: *Window) !void {
-    try std.testing.expectEqual(@as(?*c.GtkWidget, null), c.gtk_window_get_focus(@ptrCast(win.window)));
 }
 
 pub const Focus = struct {
@@ -1620,6 +1615,7 @@ const probe_source =
     \\    out.write('\x1b[4G\uf5ee\x1b[6G\N{WHITE HEAVY CHECK MARK}\r\n\r\n')
     \\out.write('match one\r\nmatch two\r\nmatch three\r\n' if 'find' in mode else '')
     \\out.write('\x1b]8;;https://example.org/osc\x1b\\osc-link\x1b]8;;\x1b\\ \x1b]8;;ssh://example.invalid/\x1b\\ssh-link\x1b]8;;\x1b\\ /tmp/nom-probe-file\r\n' if 'link' in mode else '')
+    \\out.write('https://example.org/wrapped/' + 'w' * os.get_terminal_size().columns + '\r\n' if 'wrap' in mode else '')
     \\for q in (['\x1b]11;?\x07', '\x1b]4;1;?\x07'] if 'ask' in mode else []):
     \\    out.write(q)
     \\    out.flush()

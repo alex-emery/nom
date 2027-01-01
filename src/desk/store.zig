@@ -1291,10 +1291,19 @@ pub const Store = struct {
         self.retry(h);
     }
 
-    pub fn answer(self: *Store, h: *Host, serial: u32, text: ?[]const u8) void {
-        h.link.answer(serial, text, if (h.question) |*held| hosts.stale(held, self.asleepNow()) else false);
+    pub fn answer(self: *Store, h: *Host, serial: u32, text: []const u8) void {
         const held = h.question orelse return;
         if (held.serial != serial) return;
+        h.link.answer(serial, text, hosts.stale(&held, self.asleepNow()));
+        self.questionDone(h);
+    }
+
+    pub fn cancelLogin(self: *Store, h: *Host) void {
+        h.link.cancelLogin();
+        self.questionDone(h);
+    }
+
+    fn questionDone(self: *Store, h: *Host) void {
         h.endQuestion();
         if (h.conn == .down) h.conn.down.failed = false;
         self.waits_changed.append(self.alloc, h) catch {};
@@ -2436,7 +2445,6 @@ test "a listed host keeps its link only while its entry dials the same endpoints
     try std.testing.expect(!sameTries(&held, endpoint.listedDial(&.{ "http://127.0.0.1:47390", "http://10.0.0.2:7297" }, false)));
     try std.testing.expect(!sameTries(&held, endpoint.listedDial(&.{"unix:///tmp/rex.sock"}, false)));
     try std.testing.expect(!sameTries(&held, endpoint.listedDial(&.{"https://127.0.0.1:47390"}, false)));
-    // A socket the local server lists is held by its path.
     const socket = [_]endpoint.Try{.{ .unix = "/tmp/rex.sock" }};
     try std.testing.expect(sameTries(&socket, endpoint.listedDial(&.{"unix:///tmp/rex.sock"}, true)));
     try std.testing.expect(!sameTries(&socket, endpoint.listedDial(&.{"unix:///tmp/other.sock"}, true)));
@@ -2452,13 +2460,10 @@ test "a hosts list drops each listed host it no longer names and keeps the windo
     var store = Store.init(failing.allocator(), .{ .func = @import("../rex/test_data.zig").noWake });
     defer store.deinit();
     const far = [_]endpoint.Try{.{ .tcp = .{ .host = "127.0.0.1", .port = 1, .tls = false } }};
-    // The own host is dialled over TCP, as a remote server is.
     const own = try store.addHost("own", "", &far, .{});
     _ = try store.addHost("one", "host:one", &test_store.nowhere, .{});
     const two = try store.addHost("two", "host:two", &test_store.nowhere, .{});
     _ = try store.addHost("three", "host:three", &test_store.nowhere, .{});
-    // A host taken out of the list owes nothing: the call it was making for
-    // the own host's action is answered there, and its reply is lost.
     const own_conn = own.conn;
     own.conn = .up;
     own.link.up_gen = 1;
@@ -2466,8 +2471,6 @@ test "a hosts list drops each listed host it no longer names and keeps the windo
     const owner = store.open();
     const asked = two.call("session.create", "{}", .{ .reply = .{ .owner = owner } }).?;
     try std.testing.expect(two.call("server.version", "{}", .{ .relay = .{ .from = own, .gen = 1, .call_id = try store.alloc.dupe(u8, "relayed") } }) != null);
-    // Entries nom can't dial are kept with why, in the list's order, and the
-    // own host's entry is neither dialled nor refused.
     own.host_id = try store.alloc.dupe(u8, "own-id");
     const three_listed = "{\"hosts\":[{\"id\":\"host:sock\",\"label\":\"sock\",\"endpoints\":[\"unix:///tmp/r.sock\"]},{\"id\":\"host:own\",\"label\":\"me\",\"host_id\":\"own-id\",\"endpoints\":[\"/tmp/me.sock\"]},{\"id\":\"host:ssh\",\"label\":\"far\",\"endpoints\":[\"npipe://far\"]}]}";
     // A removal gone has no room for fails before the host leaves the list,
@@ -2487,8 +2490,6 @@ test "a hosts list drops each listed host it no longer names and keeps the windo
     store.close(owner);
     own.conn = own_conn;
     own.link.up_gen = null;
-    // What nom keeps by their keys goes with them; the next pump clears the
-    // list, as here.
     try std.testing.expectEqual(@as(usize, 3), store.unlisted.items.len);
     store.unlisted.clearRetainingCapacity();
     try std.testing.expectEqual(@as(usize, 2), store.refused.items.len);
@@ -2499,8 +2500,6 @@ test "a hosts list drops each listed host it no longer names and keeps the windo
     try store.listHosts(own, "{\"hosts\":[]}");
     try std.testing.expectEqual(@as(usize, 0), store.refused.items.len);
 
-    // Dialled over a socket here, the server's listed sockets are on this
-    // computer too: the entry is a host, not a refusal.
     const local_own = try store.addHost("local", "", &test_store.nowhere, .{});
     try store.listHosts(local_own, "{\"hosts\":[{\"id\":\"host:sock\",\"label\":\"sock\",\"endpoints\":[\"unix:///nonexistent/nom-listed.sock\"]}]}");
     try std.testing.expectEqual(@as(usize, 0), store.refused.items.len);
@@ -2509,9 +2508,6 @@ test "a hosts list drops each listed host it no longer names and keeps the windo
     } else return error.TestNotListed;
     try std.testing.expectEqualStrings("/nonexistent/nom-listed.sock", listed.link.line.tries[0].unix);
 
-    // A rename keeps the host, its link and its key: only its name changes.
-    // New endpoints are another host, with the same key, so what is kept by
-    // it stays: the place and the filter's choice (heldElsewhere).
     const key = listed.key.?;
     try std.testing.expectEqualStrings("host:sock", store.keyText(key));
     try store.listHosts(local_own, "{\"hosts\":[{\"id\":\"host:sock\",\"label\":\"sock2\",\"endpoints\":[\"unix:///nonexistent/nom-listed.sock\"]}]}");
@@ -2524,13 +2520,9 @@ test "a hosts list drops each listed host it no longer names and keeps the windo
     try std.testing.expectEqual(key, store.hosts.items[2].key.?);
     try std.testing.expect(store.heldElsewhere(listed) and store.unlisted.items.len == 0);
     const relisted = store.hosts.items[2];
-    // The host listed again is another object: the old one's handle finds
-    // no host, though the key is the same.
     try std.testing.expectEqual(@as(?*Host, null), store.host(listed.handle));
     try std.testing.expectEqual(relisted, store.host(relisted.handle).?);
 
-    // A host the person had disconnected is created paused and dials nothing.
-    // host:gone's key was met in prefs.json, as its marks' would be.
     try store.disconnected.load(store.alloc, &.{ "host:resting", "host:gone" });
     const gone_key = (try store.keyOf("host:gone")).?;
     try store.listHosts(local_own, "{\"hosts\":[{\"id\":\"host:resting\",\"label\":\"resting\",\"endpoints\":[\"127.0.0.1:1\"]}]}");
@@ -2538,14 +2530,9 @@ test "a hosts list drops each listed host it no longer names and keeps the windo
         if (std.mem.eql(u8, h.listed_id, "host:resting")) break h;
     } else return error.TestNotListed;
     try std.testing.expect(resting.conn == .paused and resting.pausing);
-    // rex no longer names host:gone, nor host:sock: neither is kept
-    // disconnected, what nom keeps by their keys goes, and no host holds
-    // host:sock's key now.
     try std.testing.expect(store.disconnected.has("host:resting") and !store.disconnected.has("host:gone"));
     try std.testing.expectEqualSlices(HostKey, &.{ gone_key, key }, store.unlisted.items);
     try std.testing.expect(!store.heldElsewhere(relisted));
-    // What the thread sent before it said it rests is of the connection the
-    // pause ended, and is ignored; its word that it rests ends the wait.
     store.apply(resting, .{ .down = .{ .reason = .refused, .since_wall_ms = 0 } });
     try std.testing.expect(resting.conn == .paused and resting.pausing);
     store.apply(resting, .paused);
@@ -2650,6 +2637,18 @@ test "a hosts list drops each listed host it no longer names and keeps the windo
         ssh_words.link.line.shared.unlock();
         try std.testing.expectEqual(@as(?ssh_tunnel.Reply, case.given), given);
     }
+    for ([_]bool{ true, false }) |waits| {
+        if (waits) store.apply(ssh_words, question);
+        ssh_words.link.line.shared.lock().login = .asked;
+        ssh_words.link.line.shared.unlock();
+        store.waits_changed.clearRetainingCapacity();
+        store.cancelLogin(ssh_words);
+        try std.testing.expect(ssh_words.question == null);
+        try std.testing.expectEqualSlices(*Host, &.{ssh_words}, store.waits_changed.items);
+        const login = ssh_words.link.line.shared.lock().login;
+        ssh_words.link.line.shared.unlock();
+        try std.testing.expectEqual(.cancelled, login);
+    }
     store.apply(ssh_words, question);
     _ = ssh_words.link.line.retry_now.swap(false, .acq_rel);
     _ = ssh_words.link.line.retry_refused.swap(false, .acq_rel);
@@ -2677,13 +2676,10 @@ test "a hosts list drops each listed host it no longer names and keeps the windo
     store.retry(resting);
     try std.testing.expect(resting.link.line.retry_refused.swap(false, .acq_rel));
     resting.conn = .paused;
-    // Connect before the link rests is resumed once it says so, and its
-    // down from the old connection never reaches the host.
     store.connect(resting);
     try std.testing.expect(resting.conn == .connecting and !store.disconnected.has("host:resting"));
     try store.disconnect(resting);
     try std.testing.expect(resting.conn == .paused and resting.pausing and store.disconnected.has("host:resting"));
-    // Still in the list, it holds its key alone: the place leaves it.
     try std.testing.expect(!store.heldElsewhere(resting));
     store.connect(resting);
     store.apply(resting, .{ .down = .{ .reason = .host_closed, .since_wall_ms = 0 } });
@@ -2692,12 +2688,9 @@ test "a hosts list drops each listed host it no longer names and keeps the windo
     try std.testing.expect(resting.conn == .connecting and !resting.pausing);
     try store.disconnect(local_own);
     try std.testing.expect(local_own.conn != .paused);
-    // A down, once it rests no more, is the host's again.
     store.apply(resting, .{ .down = .{ .reason = .refused, .since_wall_ms = 5, .retried = resting.link.line.retries.load(.acquire) } });
     try std.testing.expect(resting.conn == .down);
 
-    // The own host leads, then the order the person gave, then the rest by
-    // label; an id rex stops naming leaves the order.
     const listing = "{\"hosts\":[{\"id\":\"host:b\",\"label\":\"Beta\",\"endpoints\":[\"127.0.0.1:1\"]},{\"id\":\"host:g\",\"label\":\"gamma\",\"endpoints\":[\"127.0.0.1:1\"]},{\"id\":\"host:a\",\"label\":\"alpha\",\"endpoints\":[\"127.0.0.1:1\"]}]}";
     try store.listHosts(local_own, listing);
     for ([_][]const u8{ "own", "local", "alpha", "Beta", "gamma" }, store.hosts.items[0..5]) |want, h| try std.testing.expectEqualStrings(want, h.name);
@@ -2750,7 +2743,6 @@ test "a call's answer and lag are timed, the pending spell follows the oldest co
     try std.testing.expectEqual(@as(u64, 380 * ms), h.answer.read().last);
     try std.testing.expectEqual(@as(usize, 1), h.tickets.items.len);
     try std.testing.expectEqual(Ticket{ .block = block, .ticket = null, .rx_ns = 1580 * ms }, h.tickets.items[0]);
-    // Only the tab area's host's panes take answers: another host's go.
     store.keepTicketsOf(h.handle);
     try std.testing.expectEqual(@as(usize, 1), h.tickets.items.len);
     store.keepTicketsOf(null);
@@ -2764,7 +2756,6 @@ test "a call's answer and lag are timed, the pending spell follows the oldest co
     try std.testing.expectEqual(@as(u64, 2000 * ms), h.last_event_rx_ns);
     try std.testing.expectEqual(@as(u64, 550 * ms), h.answer.read().max);
 
-    // The probe: one at a time, timed to the host thread's receipt.
     h.conn = .up;
     clock.ns = 2100 * ms;
     const before = h.pending.count();
@@ -2775,8 +2766,6 @@ test "a call's answer and lag are timed, the pending spell follows the oldest co
     try std.testing.expectEqual(@as(?u64, 30 * ms), h.probe.rtt_ns);
     try std.testing.expectEqual(@as(u64, 0), h.probe.sent_ns);
 
-    // Check Pane: an earlier check's answer is dropped, and a format too
-    // large is read as such, and as no failure the person is told of.
     const session = api.testId(api.SessionId, 3);
     h.check(1, session, block);
     h.check(2, session, block);
@@ -2795,13 +2784,11 @@ test "a call's answer and lag are timed, the pending spell follows the oldest co
     try std.testing.expectEqual(@as(?i64, null), ch.exit_code);
     try std.testing.expectEqual(@as(usize, 0), h.failures.items.len);
 
-    // A check the window has read is closed: a part that comes late is dropped.
     h.check(3, session, block);
     h.closeCheck();
     answer(&store, h, "{\"type\":\"response\",\"id\":\"18\",\"seq\":0,\"payload\":{\"content\":\"late\"}}", 2170);
     try std.testing.expectEqual(@as(?[]u8, null), h.checking.text);
 
-    // The ring: every call, answer, failure and event, oldest first.
     const held = h.ring.held();
     try std.testing.expectEqual(h.ring.added, held[0].len);
     try std.testing.expectEqual(Record.Kind.call, held[0][0].kind);
@@ -2827,9 +2814,6 @@ test "a call's answer and lag are timed, the pending spell follows the oldest co
     try std.testing.expectEqual(@as(u64, 44), wrapped[0][0].at_ns);
     try std.testing.expectEqual(@as(u64, 299), wrapped[1][wrapped[1].len - 1].at_ns);
 
-    // A key bound to a Lua function that raised an error or ran too long
-    // comes back with its session, its label and rex's message; a key
-    // whose block went meanwhile, or one that was taken, doesn't.
     const typed_in = api.testId(api.SessionId, 4);
     const keyed = [_]struct { label: []const u8, reply: []const u8 }{
         .{ .label = "Ctrl+Shift+Y", .reply = "\"error\":{\"code\":\"internal\",\"message\":\"init.lua:1: boom\",\"status\":500}" },
@@ -2851,9 +2835,6 @@ test "a call's answer and lag are timed, the pending spell follows the oldest co
         try std.testing.expectEqualStrings(message, f.message);
     }
 
-    // A call made for the person's act keeps its act and rex's message for
-    // the window, a reply or not; a reply's owner has its outcome, and a
-    // call made for no act keeps nothing.
     const split = store.open();
     const created = store.open();
     const acted = [_]struct { method: []const u8, purpose: Purpose }{
@@ -2880,9 +2861,6 @@ test "a call's answer and lag are timed, the pending spell follows the oldest co
         try std.testing.expect(std.mem.endsWith(u8, o.text(), " refused"));
     }
 
-    // A down leaves no probe outstanding and no check waiting; what came
-    // and wasn't read yet stays, and every reply still owed is lost at once,
-    // telling the person of no act: rex may have run it.
     const owed = store.open();
     const owed_id = h.call("session.new_split", "{}", .{ .reply = .{ .owner = owed, .act = .pane } }).?;
     try std.testing.expect(h.call("session.close_window", "{}", .{ .act = .tab_close }) != null);
@@ -2897,10 +2875,6 @@ test "a call's answer and lag are timed, the pending spell follows the oldest co
     try std.testing.expect(h.call("com.superlogical.fs.drop", "{}", .none) != null);
     try std.testing.expectEqual(watch.Phase.none, mark.read().outer);
 
-    // An owner that stops waiting: its outcomes not read go, and its calls
-    // leave the table, so the pending spell times the next call and what
-    // rex still answers them is dropped unread; a call made for the
-    // person's act stays and still tells them of its failure.
     store.close(split);
     try std.testing.expectEqual(@as(usize, 2), h.outcomes.items.len);
     var buf_late: [256]u8 = undefined;
@@ -2997,10 +2971,7 @@ test "a host comes up with session.bootstrap's answer, keeps the server's client
     var store = Store.init(failing.allocator(), .{ .func = @import("../rex/test_data.zig").noWake });
     defer store.deinit();
     const h = try store.addHost("box", "", &test_store.nowhere, .{});
-    // The own host has no key until its up names its host_id.
     try testing.expect(h.key == null);
-    // Up as far as sending goes: requests queue in the outbox, and nothing
-    // dials them.
     h.link.up_gen = 1;
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
@@ -3021,7 +2992,6 @@ test "a host comes up with session.bootstrap's answer, keeps the server's client
     try testing.expectEqualStrings("h", store.keyText(h.key.?));
     try testing.expectEqual(@as(?[16]u8, @splat(0)), h.takeReady(shown));
     try testing.expectEqual(@as(?[16]u8, null), h.takeReady(shown));
-    // The server's status is kept, and its version asked once for the process.
     try testing.expectEqualStrings("i1", h.instance.id);
     try testing.expectEqual(@as(?i64, 1791028800000), h.instance.started_ms);
     try testing.expect(h.instance.exit_empty and !h.instance.warned);
@@ -3051,14 +3021,12 @@ test "a host comes up with session.bootstrap's answer, keeps the server's client
     try store.event(h, "session_event", changed, 1, a);
     answer(&store, h, try std.fmt.allocPrint(a, "{{\"type\":\"response\",\"id\":\"{d}\",\"seq\":3,\"error\":{{\"code\":\"internal\",\"message\":\"x\",\"status\":500}}}}", .{test_store.pendingId(h, "session.list_blocks").?}), 0);
     try testing.expectEqual(@as(usize, 3), test_store.queued(h, "session.list_blocks"));
-    // Recorded shortcuts: a host that is up asks again, first without them, and is sent the layer its own keymap's keys make.
     store.setRecorded(&.{.{ .action = "client.tab.new", .key = "ctrl+alt+j" }});
     try testing.expectEqual(@as(usize, 2), test_store.queued(h, "client.keymap"));
     try testing.expectEqual(@as(usize, 0), test_store.sentWith(h, "\"overrides\""));
     try store.answered(h, 0, .keymap_beneath, "{\"bindings\":[{\"keys\":[\"ctrl+shift+t\"],\"action\":\"client.tab.new\",\"source\":\"nom-defaults\"}]}", a, 0, 0);
     try testing.expectEqual(@as(usize, 3), test_store.queued(h, "client.keymap"));
     try testing.expectEqual(@as(usize, 1), test_store.sentWith(h, "\"overrides\":[{\"name\":\"shortcuts\",\"bindings\":[{\"keys\":[\"ctrl+alt+j\"],\"action\":\"client.tab.new\"}],\"removals\":[{\"keys\":[\"ctrl+shift+t\"],\"action\":\"client.tab.new\"}]}]"));
-    // A host that doesn't bind that key is sent no removal of it.
     try store.answered(h, 0, .keymap_beneath, "{\"bindings\":[]}", a, 0, 0);
     try testing.expectEqual(@as(usize, 1), test_store.sentWith(h, "\"removals\":[]}]"));
     store.recorded = &.{};
@@ -3110,7 +3078,6 @@ test "a host comes up with session.bootstrap's answer, keeps the server's client
     try testing.expectEqual(@as(usize, 1), test_store.queued(h, "com.superlogical.tunnel.info"));
     try store.answered(h, 0, .{ .fact = .{ .block = tunnel, .kind = .tunnel } }, try std.fmt.allocPrint(a, "{{\"flavor\":\"dial\",\"client_address\":\"127.0.0.1:41183\",\"last_owner\":\"{f}\",\"connections\":0}}", .{ten}), a, 0, 0);
     try testing.expectEqualStrings("127.0.0.1:41183", h.factsOf(tunnel).?.tunnel.?.client_address);
-    // The same owner asks nothing; its owner's drop asks again.
     try store.answered(h, 0, .{ .list_blocks = .{ .session = s } }, owned_by_ten, a, 0, 0);
     try testing.expectEqual(@as(usize, 1), test_store.queued(h, "com.superlogical.tunnel.info"));
     try store.answered(h, 0, .{ .list_blocks = .{ .session = s } }, try std.fmt.allocPrint(a, "{{\"blocks\":[{{\"block_id\":\"{f}\",\"creator_name\":\"{s}\"}}]}}", .{ tunnel, api.tunnel_creator }), a, 0, 0);
@@ -3128,8 +3095,6 @@ test "a host comes up with session.bootstrap's answer, keeps the server's client
     h.attach(s);
     try testing.expect(h.attached.?.eql(s) and h.joined == null);
 
-    // A dropped event is fetched again; one about the server's sessions
-    // asks for the list.
     try store.event(h, "event_dropped", "{\"event_type\":\"session_created\",\"size\":9000000}", 1, a);
     try testing.expectEqual(@as(usize, 1), test_store.queued(h, "session.list"));
     try testing.expectEqual(@as(usize, 0), h.raised.items.len);
@@ -3227,13 +3192,10 @@ test "a host comes up with session.bootstrap's answer, keeps the server's client
     try store.event(h, "client_call_requested", "{\"call_id\":\"c5\",\"server\":\"far-id\",\"method\":\"server.version\"}", 1, a);
     store.apply(far, .{ .down = .{ .reason = .host_closed, .since_wall_ms = 0 } });
     try testing.expectEqual(@as(usize, 1), test_store.sentWith(h, "{\"call_id\":\"c5\",\"error\":{\"code\":\"conflict\",\"message\":\"far is not connected\"}}"));
-    // A call still out when the asking connection goes is answered nowhere:
-    // the next connection never asked it.
     try store.event(h, "client_call_requested", "{\"call_id\":\"c6\",\"server\":\"twin-id\",\"method\":\"server.version\"}", 1, a);
     try testing.expectEqual(@as(usize, 1), test_store.queued(twin, "server.version"));
     const replies = test_store.queued(h, "client.reply");
 
-    // A down keeps the sessions listed until the next bootstrap.
     store.apply(h, .{ .down = .{ .reason = .host_closed, .since_wall_ms = 0, .failed = true } });
     store.dirty = false;
     var wakes: usize = 0;
@@ -3251,13 +3213,10 @@ test "a host comes up with session.bootstrap's answer, keeps the server's client
     store.apply(h, .{ .down = .{ .reason = .host_closed, .since_wall_ms = 0 } });
     try testing.expectEqual(@as(usize, 1), h.sessions.items.len);
     try testing.expect(h.listed.get(s) != null);
-    // The next bootstrap attaches the session shown when the link went.
     const wanted = h.link.line.shared.lock().want;
     h.link.line.shared.unlock();
     try testing.expect(wanted.?.eql(s));
 
-    // A resumed client is still attached where it was, and stays so: shown
-    // elsewhere now, it asks rex nothing of that session.
     const other = api.testId(api.SessionId, 2);
     test_store.upWith(&store, h, .{ .gen = 2, .resumed = true, .body = try std.fmt.allocPrint(a,
         \\{{"server_status":{{"instance_id":"i1","started_at":"2026-10-03T12:00:00Z","exit_empty":true}},"attach_all":{{"sessions":[{{"session_id":"{f}","label":"work"}},{{"session_id":"{f}","label":"play"}}]}},
@@ -3265,7 +3224,6 @@ test "a host comes up with session.bootstrap's answer, keeps the server's client
     , .{ s, other, other, other }) });
     try testing.expect(h.attached.?.eql(other) and h.view(s) != null);
     try testing.expectEqual(@as(usize, 0), h.pluginList().len);
-    // The same process asks nothing again, and keeps what it knew of it.
     try testing.expectEqual(@as(usize, 1), test_store.queued(h, "server.version"));
     try testing.expect(h.instance.version.len > 0);
     try testing.expectEqual(@as(usize, 0), test_store.queued(h, "session.disown_block"));
@@ -3273,21 +3231,15 @@ test "a host comes up with session.bootstrap's answer, keeps the server's client
     try testing.expectEqual(replies, test_store.queued(h, "client.reply"));
     try testing.expectEqual(@as(usize, 3), test_store.queued(h, "session.view"));
 
-    // A new client after a down: a session no longer listed goes, with its
-    // view, its listed blocks and their facts.
     store.apply(h, .{ .down = .{ .reason = .host_closed, .since_wall_ms = 0 } });
     try testing.expect(h.factsOf(tunnel) != null);
     test_store.upWith(&store, h, .{ .gen = 3, .body = try std.fmt.allocPrint(a, "{{\"server_status\":{{\"instance_id\":\"i2\",\"started_at\":\"2026-10-04T12:00:00Z\"}},\"attach_all\":{{\"sessions\":[{{\"session_id\":\"{f}\",\"label\":\"play\"}}]}},\"attached_sessions\":[]}}", .{other}) });
-    // A restarted server is a new process: its version is asked again.
     try testing.expectEqualStrings("i2", h.instance.id);
     try testing.expect(!h.instance.exit_empty and h.instance.version.len == 0);
     try testing.expectEqual(@as(usize, 2), test_store.queued(h, "server.version"));
     try testing.expect(h.session(s) == null and h.view(s) == null and h.listed.get(s) == null and h.factsOf(tunnel) == null);
     try testing.expectEqual(@as(usize, 1), h.sessions.items.len);
 
-    // Refresh Sessions reads the list again: a new session comes, and every
-    // session's view and blocks are fetched, a kept one's too; then one no
-    // longer listed goes.
     const fresh = api.testId(api.SessionId, 3);
     h.refresh();
     try testing.expectEqual(@as(usize, 2), test_store.queued(h, "session.list"));
@@ -3295,8 +3247,6 @@ test "a host comes up with session.bootstrap's answer, keeps the server's client
     const views_before = test_store.queued(h, "session.view");
     try store.answered(h, 0, .refresh, try std.fmt.allocPrint(a, "{{\"sessions\":[{{\"session_id\":\"{f}\",\"label\":\"play\"}},{{\"session_id\":\"{f}\",\"label\":\"new\"}}]}}", .{ other, fresh }), a, 0, 0);
     try testing.expectEqual(views_before + 1, test_store.queued(h, "session.view"));
-    // The kept session's list, still out from the bootstrap, is asked again
-    // once it answers.
     try testing.expectEqual(blocks_before + 1, test_store.queued(h, "session.list_blocks"));
     const out = (h.asking(.list_blocks, other) orelse return error.TestNotOut).key_ptr.*;
     answer(&store, h, try std.fmt.allocPrint(a, "{{\"type\":\"response\",\"id\":\"{d}\",\"seq\":4,\"payload\":{{\"blocks\":[]}}}}", .{out}), 0);
@@ -3349,9 +3299,6 @@ test "a block keeps each program status record whole, its OSC 9;4 progress, its 
     try testing.expectEqual(@as(?Facts.Osc94, .{ .state = .set }), e.osc94);
     try testing.expectEqualSlices(Move, &.{.{ .host = h, .block = early, .before = .working, .now = .@"error" }}, store.moves.items);
 
-    // The answer: root first, every field kept; an unknown state reads as
-    // idle, an unknown kind as none, a progress past 100 as 100, and a bad
-    // time as 0.
     try testing.expect(!f.status_known);
     try store.answered(h, 0, .{ .fact = .{ .block = b, .kind = .program_status } },
         \\{"records":[{"state":"blocked","kind":"permission","progress":70,"app":"claude","effective_app":"claude","title":"Fix the build","msg":"Allow edit?","updated_at":"2026-10-03T12:00:00Z","owner":{"pid":4,"name":"node"}},
@@ -3369,8 +3316,6 @@ test "a block keeps each program status record whole, its OSC 9;4 progress, its 
     const child = f.status.items[1];
     try testing.expectEqualStrings("build", child.id);
     try testing.expect(child.state == .idle and child.kind == .none and child.progress.? == 100 and child.updated_ms == 0);
-    // A failed answer: no answer is coming, so what events say is known,
-    // those that waited for it among them.
     const quiet = api.testId(api.BlockId, 2);
     try h.facts.put(testing.allocator, quiet, .{});
     try ev.send(&store, h, s, quiet, 1, "program_status_changed", "{\"id\":\"\",\"record\":{\"state\":\"done\"}}", a);
@@ -3378,9 +3323,6 @@ test "a block keeps each program status record whole, its OSC 9;4 progress, its 
     try testing.expect(h.facts.getPtr(quiet).?.status_known);
     try testing.expectEqual(Facts.State.done, status.summary(h.facts.getPtr(quiet).?));
 
-    // A report replaces its record whole: what it leaves out goes. Each is
-    // compared on its own, so the same report again, after the answer and
-    // before anything looked, moves nothing.
     store.dirty = false;
     store.moves.clearRetainingCapacity();
     for ([_]u64{ 5, 6 }) |seq| try ev.send(&store, h, s, b, seq, "program_status_changed",
@@ -3433,11 +3375,8 @@ test "a block keeps each program status record whole, its OSC 9;4 progress, its 
     try testing.expect(h.ever_up);
     h.streamDropped();
     try testing.expect(!h.link.line.ping_now.load(.acquire));
-    // A down: the next connection's answer is a block's baseline.
     try testing.expect(!f.status_known);
 
-    // known: a listed host is known once up, on this run or a past one
-    // (been_up, from prefs.json), and forgotten when rex stops naming it.
     const far_host = store.hosts.items[1];
     try testing.expect(!far_host.known() and store.been_up.items.items.len == 0);
     store.apply(far_host, .{ .up = .{ .gen = 1, .try_index = 0, .client_id = @constCast(""), .host_id = @constCast(""), .api_revision = control.api_revision } });

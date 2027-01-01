@@ -43,11 +43,7 @@ const alloc = std.heap.c_allocator;
 /// ctx when it ends; false when it couldn't start. Cancelling `cancel`
 /// ends the wait and nothing answers: the owner is gone by then.
 pub fn run(argv: [*]const ?[*:0]const u8, cancel: ?*c.GCancellable, done: Done, ctx: ?*anyopaque) bool {
-    var err: ?*c.GError = null;
-    const proc = c.g_subprocess_newv(@ptrCast(argv), c.G_SUBPROCESS_FLAGS_STDOUT_PIPE | c.G_SUBPROCESS_FLAGS_STDERR_PIPE, &err) orelse {
-        if (err) |e| c.g_error_free(e);
-        return false;
-    };
+    const proc = c.g_subprocess_newv(@ptrCast(argv), c.G_SUBPROCESS_FLAGS_STDOUT_PIPE | c.G_SUBPROCESS_FLAGS_STDERR_PIPE, null) orelse return false;
     defer c.g_object_unref(proc);
     const job = alloc.create(Job) catch return false;
     job.* = .{ .done = done, .ctx = ctx };
@@ -75,11 +71,7 @@ fn finished(source: ?*c.GObject, res: ?*c.GAsyncResult, data: ?*anyopaque) callc
 }
 
 pub fn runStoppable(argv: [*]const ?[*:0]const u8, cancel: *c.GCancellable, peek: Peek, done: Exited, ctx: ?*anyopaque) bool {
-    var err: ?*c.GError = null;
-    const proc = c.g_subprocess_newv(@ptrCast(argv), c.G_SUBPROCESS_FLAGS_STDOUT_PIPE | c.G_SUBPROCESS_FLAGS_STDERR_SILENCE, &err) orelse {
-        if (err) |e| c.g_error_free(e);
-        return false;
-    };
+    const proc = c.g_subprocess_newv(@ptrCast(argv), c.G_SUBPROCESS_FLAGS_STDOUT_PIPE | c.G_SUBPROCESS_FLAGS_STDERR_SILENCE, null) orelse return false;
     defer c.g_object_unref(proc);
     const job = alloc.create(Stoppable) catch return false;
     job.* = .{ .done = done, .ctx = ctx, .cancel = cancel, .peek = peek };

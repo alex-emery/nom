@@ -406,21 +406,9 @@ fn highlighted(win: *Window) *c.GtkWidget {
     return @ptrCast(c.gtk_list_box_get_selected_row(@ptrCast(win.palette.list)).?);
 }
 
-fn afterKey(rig: *test_rig.Rig, heard: *keys_display_test.Watch, chord: []const u8) !void {
-    try rig.keyboard().press(chord);
-    try heard.hear(test_keyboard.code(chord) + 8, 1);
-}
-
 fn dismissList(rig: *test_rig.Rig) !void {
     try rig.keyboard().press("escape");
     try rig.until(.{ .palette = .{ .win = rig.win.?, .open = false } });
-}
-
-fn bindKeys(win: *Window, h: *store_mod.Host, text: []const u8) !void {
-    win.store.alloc.free(h.keymap_text);
-    h.keymap_text = try win.store.alloc.dupe(u8, text);
-    h.keymap_gen +%= 1;
-    win.refresh();
 }
 
 fn listsMicrophone(win: *Window) bool {
@@ -518,7 +506,7 @@ test "Microphone… and Speaker… open Choose a host… with the sidebar shown 
     try typeCommand(rig, "Microphone…");
     try rig.keyboard().press("return");
     try rig.keyboard().press("return");
-    try afterKey(rig, &heard, "home");
+    try heard.press(rig.keyboard(), "home");
     try testing.expect(win.palette.open);
     try testing.expect(isSettling(win));
     try testing.expect(!win.audio.lines.isOn(h.handle, .microphone));
@@ -531,10 +519,10 @@ test "Microphone… and Speaker… open Choose a host… with the sidebar shown 
     try test_pointer.spinUntil(win, isSettling);
     try pointer.steadyOn(highlighted(win));
     try pointer.press();
-    try afterKey(rig, &heard, "home");
+    try heard.press(rig.keyboard(), "home");
     win.palette.settle();
     try pointer.release();
-    try afterKey(rig, &heard, "home");
+    try heard.press(rig.keyboard(), "home");
     try testing.expect(win.palette.open);
     try testing.expect(!win.audio.lines.isOn(h.handle, .microphone));
     try dismissList(rig);
@@ -570,10 +558,10 @@ test "a remote host's keymap reaches neither Microphone… nor Speaker… by a b
         \\"modes":[{"name":"nomtest"}],
         \\"actions":[{"name":"client.host.microphone","title":"Dev Layout"}]}
     ;
-    try bindKeys(win, h, answer);
+    try test_rig.bindKeys(win, h, answer);
     for ([_][]const u8{ "l", "f6", "m", "return" }) |key| {
         errdefer std.debug.print("{s}\n", .{key});
-        try afterKey(rig, &heard, key);
+        try heard.press(rig.keyboard(), key);
         try testing.expect(!win.palette.open);
     }
     try test_rig.waitScreen(rig.findPane(sid, null, false).?, "lm");
@@ -588,12 +576,12 @@ test "a remote host's keymap reaches neither Microphone… nor Speaker… by a b
         for ([_][:0]const u8{ "Change Session…", "Go to Directory…" }) |command| {
             errdefer std.debug.print("{s}\n", .{command});
             c.gtk_editable_set_text(@ptrCast(win.palette.entry), command.ptr);
-            try afterKey(rig, &heard, "return");
+            try heard.press(rig.keyboard(), "return");
             try testing.expect(win.palette.open);
             try testing.expect(win.palette.asking != .actions);
             while (win.palette.asking != .actions) {
                 try test_pointer.spinUntil(win, foldersListed);
-                try afterKey(rig, &heard, "backspace");
+                try heard.press(rig.keyboard(), "backspace");
             }
             try testing.expectEqual(lists, listsMicrophone(win));
         }
@@ -610,8 +598,8 @@ test "a remote host's keymap reaches neither Microphone… nor Speaker… by a b
     }
 
     try rig.showDrawn(rig.host(), own_session);
-    try bindKeys(win, rig.host(), answer);
-    try afterKey(rig, &heard, "l");
+    try test_rig.bindKeys(win, rig.host(), answer);
+    try heard.press(rig.keyboard(), "l");
     try testing.expect(win.palette.open);
     try testing.expectEqualStrings("Microphone", std.mem.span(c.gtk_label_get_text(@ptrCast(win.palette.chip))));
     try testing.expectEqual(@as(usize, 0), stub.opens.get(.microphone));

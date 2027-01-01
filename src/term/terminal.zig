@@ -139,8 +139,7 @@ pub const ClientTerminal = struct {
         if (cm.owns_find) self.findSet("");
         cm.deinit(&self.engine);
         self.followLive();
-        if (cm.from_bottom > 0) _ = self.restoreScroll(cm.from_bottom) catch 0;
-        self.refreshCache() catch {};
+        if (cm.from_bottom > 0) self.restoreScroll(cm.from_bottom) catch {};
     }
     /// Copy mode ends where it is: the screen it held is going.
     fn copyReset(self: *ClientTerminal) void {
@@ -201,7 +200,6 @@ pub const ClientTerminal = struct {
         const more = f.step(&self.engine);
         if (!more) if (self.copy) |*cm| if (cm.pending) |forward| {
             self.copySearch(forward);
-            self.refreshCache() catch {};
         };
         return more;
     }
@@ -265,11 +263,9 @@ pub const ClientTerminal = struct {
         self.engine.scrollViewport(.bottom);
         self.refreshCache() catch {};
     }
-    pub fn restoreScroll(self: *ClientTerminal, distance: usize) !usize {
+    pub fn restoreScroll(self: *ClientTerminal, distance: usize) !void {
         self.engine.scrollViewport(.{ .delta = -@as(isize, @intCast(@min(distance, std.math.maxInt(isize)))) });
         try self.refreshCache();
-        const bar = self.engine.screens.active.pages.scrollbar();
-        return bar.total -| bar.len -| bar.offset;
     }
     pub fn cancelSelectionPress(self: *ClientTerminal) void {
         self.gesture.reset(&self.engine);
@@ -889,7 +885,7 @@ test "a double click's drag extends by words, a triple click takes a whole line,
     try std.testing.expectEqualStrings("one\ntwo\n  ab cd ef\nthree\nfour" ++ @as([20_000]u8, @splat('r')), text);
 }
 
-test "a page moves the view by the terminal's rows, and a prompt jump puts the next OSC 133 prompt at the top, or stays past the last" {
+test "a page moves the view by the terminal's rows, and a prompt jump puts the next OSC 133 prompt at the top, or stays past the last; a frame says which rows the engine wrapped, also one wrapped since the last frame, and holds the wrapped line's text out of view up to its bound, from above only where text runs up to the view" {
     const a = std.testing.allocator;
     const client = try test_term.clientAt(a, 16, 4, 0, 0, "");
     defer client.deinit();
@@ -910,6 +906,46 @@ test "a page moves the view by the terminal's rows, and a prompt jump puts the n
         if (step.by == .page) client.scrollPages(step.n) else client.jumpPrompt(step.n);
         try std.testing.expectEqual(step.top, pages.scrollbar().offset);
     }
+
+    const narrow = try test_term.clientAt(a, 4, 3, 0, 0, "");
+    defer narrow.deinit();
+    const Wrapped = struct { cols: u16 = 0, feed: []const u8 = "", scroll: i32 = 0, wraps: [3]bool, above: ?[]const u8 = null, below: ?[]const u8 = null };
+    for ([_]Wrapped{
+        .{ .feed = "abcd", .wraps = .{ false, false, false } },
+        .{ .feed = "ef", .wraps = .{ true, false, false } },
+        .{ .feed = "\r\ng  日h\r\n1234\r\n5", .wraps = .{ false, false, false }, .above = "g  " },
+        .{ .scroll = -1, .wraps = .{ true, false, false } },
+        .{ .scroll = -1, .wraps = .{ false, true, false }, .above = "abcd" },
+        .{ .scroll = -99, .wraps = .{ true, false, true }, .below = "日h" },
+        .{ .feed = "\x1b[H\x1b[2J\x1b[3Jabc  fghijklmnopqrst", .scroll = 99, .wraps = .{ true, true, false }, .above = "abc  fgh" },
+        .{ .scroll = -99, .wraps = .{ true, true, true }, .below = "mnopqrst" },
+        .{ .feed = "\x1b[H\x1b[2J\x1b[3Jab日cd\r\n1\r\n2", .scroll = 99, .wraps = .{ false, false, false }, .above = "ab日" },
+        .{ .cols = 8, .feed = "\x1b[H\x1b[2J\x1b[3Jab\x1b[5Gcd\r\n1\r\n2", .wraps = .{ false, false, false } },
+        .{ .cols = 4, .wraps = .{ false, false, false } },
+    }) |step| {
+        if (step.cols > 0) try narrow.applyServerGeometry(step.cols, 3, 0, 0);
+        if (step.feed.len > 0) try narrow.feedVT(step.feed);
+        if (step.scroll != 0) narrow.scroll(step.scroll);
+        var frame = try narrow.frame();
+        defer frame.deinit();
+        try std.testing.expectEqualSlices(bool, &step.wraps, frame.wraps);
+        try std.testing.expectEqualDeep(step.above, @as(?[]const u8, frame.wrapped_above));
+        try std.testing.expectEqualDeep(step.below, @as(?[]const u8, frame.wrapped_below));
+    }
+
+    const cells = presentation.wrapped_context_cells;
+    const giant = try test_term.clientAt(a, 64, 4, 0, 0, "");
+    defer giant.deinit();
+    try giant.feedVT(&@as([3 * cells]u8, @splat('g')));
+    giant.scroll(-@as(i32, cells / 64 + 20));
+    var frame = try giant.frame();
+    defer frame.deinit();
+    try std.testing.expectEqual(cells, frame.wrapped_above.?.len);
+    try std.testing.expectEqual(cells, frame.wrapped_below.?.len);
+    giant.scroll(-99999);
+    var first = try giant.frame();
+    defer first.deinit();
+    try std.testing.expectEqual(null, first.wrapped_above);
 }
 
 test "copy mode begins at the cursor and scrolls to it, yanks a selection and leaves with the view back, steps by Find's matches from the cursor, and ends with the screen it held" {

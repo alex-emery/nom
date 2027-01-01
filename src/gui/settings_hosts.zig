@@ -58,9 +58,7 @@ pub const Page = struct {
         c.gtk_widget_set_halign(add, c.GTK_ALIGN_END);
         c.gtk_box_append(@ptrCast(box), list);
         c.gtk_box_append(@ptrCast(box), add);
-        const heading = c.gtk_label_new("Forwards").?;
-        c.gtk_label_set_xalign(@ptrCast(heading), 0);
-        c.gtk_widget_add_css_class(heading, "heading");
+        const heading = g.label("Forwards", "heading", 0);
         c.gtk_box_append(@ptrCast(box), heading);
         const forwards = settings_ui.boxedList(&.{});
         c.gtk_box_append(@ptrCast(box), forwards);
@@ -71,16 +69,15 @@ pub const Page = struct {
         c.gtk_widget_set_margin_top(note, 6);
         c.gtk_widget_set_visible(note, 0);
         self.* = .{ .win = win, .box = box, .list = list, .add = add, .forwards = forwards, .forward_port = forward_port, .note = note };
-        g.connect(add, "clicked", &addPressed, self);
-        g.connect(forward_port, "clicked", &forwardPortPressed, self);
-        g.connect(box, "destroy", &destroyed, self);
+        g.connect(add, "clicked", g.bind(Page, addPressed), self);
+        g.connect(forward_port, "clicked", g.bind(Page, forwardPortPressed), self);
+        g.connect(box, "destroy", g.bind(Page, destroyed), self);
         g.connect(box, "map", g.bind(Page, askAgent), self);
         g.connect(box, "unmap", g.bind(Page, dropAsk), self);
         return self;
     }
 
-    fn destroyed(_: *c.GtkWidget, data: ?*anyopaque) callconv(.c) void {
-        const self: *Page = @ptrCast(@alignCast(data));
+    fn destroyed(self: *Page) void {
         self.dropAsk();
         self.forget();
         self.rows.deinit(self.win.alloc);
@@ -185,8 +182,7 @@ pub const Page = struct {
         self.win.closeForward(.{ .host = b.host, .session = b.session, .block = b.block });
     }
 
-    fn forwardPortPressed(_: *c.GtkButton, data: ?*anyopaque) callconv(.c) void {
-        const self: *Page = @ptrCast(@alignCast(data));
+    fn forwardPortPressed(self: *Page) void {
         const h = self.win.shownHost() orelse self.win.store.ownHost() orelse return;
         if (!h.isUp()) return;
         const made = settings_ui.sheet("Forward Port", 420, "Forward");
@@ -204,7 +200,7 @@ pub const Page = struct {
         c.adw_dialog_set_focus(made.dialog, port);
         self.sheet = .{ .dialog = made.dialog, .host = h.handle, .port = port, .forward = made.save, .hint = hint, .problem = problem, .rex_found = forward.Forwards.rexFound() };
         g.connect(port, "changed", g.bind(Page, checkPort), self);
-        g.connect(made.save, "clicked", &sendPressed, self);
+        g.connect(made.save, "clicked", g.bind(Page, sendPressed), self);
         g.connect(made.cancel, "clicked", g.bind(Page, closeSheet), self);
         g.connect(made.dialog, "closed", g.bind(Page, sheetClosed), self);
         self.checkPort();
@@ -221,8 +217,7 @@ pub const Page = struct {
         c.gtk_widget_set_visible(sheet.hint, @intFromBool(now.refusal == null));
     }
 
-    fn sendPressed(_: *c.GtkButton, data: ?*anyopaque) callconv(.c) void {
-        const self: *Page = @ptrCast(@alignCast(data));
+    fn sendPressed(self: *Page) void {
         const sheet = self.sheet orelse return;
         const h = self.win.store.host(sheet.host) orelse return self.closeSheet();
         const s = self.win.forwardSession(h) orelse return self.checkPort();
@@ -319,8 +314,7 @@ pub const Page = struct {
         return text.ptr;
     }
 
-    fn addPressed(_: *c.GtkButton, data: ?*anyopaque) callconv(.c) void {
-        const self: *Page = @ptrCast(@alignCast(data));
+    fn addPressed(self: *Page) void {
         self.win.openAddHost(self.box);
     }
 

@@ -115,7 +115,6 @@ pub const Stats = struct {
     error_name: std.atomic.Value(usize) = .init(0),
     drain: stats.Timing = .{},
     build: stats.Timing = .{},
-    frames: stats.Count = .init(0),
     withheld: stats.Count = .init(0),
     published_gen: stats.Count = .init(0),
     drawn_gen: stats.Count = .init(0),
@@ -759,7 +758,7 @@ const Worker = struct {
         } else 0;
         fresh.clearSelection();
         fresh.followLive();
-        if (distance > 0) _ = try fresh.restoreScroll(distance);
+        if (distance > 0) try fresh.restoreScroll(distance);
         if (prior) |old| {
             if (old.find) |*f| fresh.findSet(f.search.needle());
             if (old.copy != null) {
@@ -925,7 +924,6 @@ const Worker = struct {
         } else if (st.published_first_rx.get() == null and tally.first_rx != 0) st.published_first_rx.set(tally.first_rx);
         st.published_gen.store(gen, .monotonic);
         st.unpublished_since.clear();
-        _ = st.frames.fetchAdd(1, .monotonic);
         if (tally.was_held) self.pane.hold_watch.mark.rest(.off, watch.nowMs());
         if (!self.published_since_welcome) {
             self.published_since_welcome = true;
@@ -1100,7 +1098,7 @@ test "a program that writes without a pause is published once a frame of the cli
     w.stream.decoder.start(1);
     w.stream.decoder.phase = .live;
     const end = w.serve(&driven.client);
-    try std.testing.expectEqual(@as(u64, 3), pane.stats.frames.load(.monotonic));
+    try std.testing.expectEqual(@as(u64, 3), pane.stats.published_gen.load(.monotonic));
     try std.testing.expectEqual(End.ended, end);
 }
 

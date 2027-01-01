@@ -87,12 +87,8 @@ pub fn fontStep(size: config.Points, want: i16) i16 {
 const max_bytes = 64 * 1024;
 
 pub fn path(a: std.mem.Allocator) ![:0]u8 {
-    if (os.getenv("XDG_STATE_HOME")) |base| {
-        const value = std.mem.span(base);
-        if (std.fs.path.isAbsolute(value)) return std.fs.path.joinZ(a, &.{ value, "nom", "prefs.json" });
-    }
-    const home = os.getenv("HOME") orelse return error.HomeNotSet;
-    return std.fs.path.joinZ(a, &.{ std.mem.span(home), ".local", "state", "nom", "prefs.json" });
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    return std.fs.path.joinZ(a, &.{ try log.stateDir(&buf), "prefs.json" });
 }
 
 pub const Loaded = struct { prefs: Prefs = .{}, unreadable: bool = false };

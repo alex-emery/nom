@@ -381,28 +381,22 @@ const PollWait = struct {
     stream: std.Io.net.Stream,
 
     fn ready(self: *PollWait, extra: []std.posix.pollfd, timeout_ms: i32) Wait.Error!Readiness {
-        if (extra.len > max_extra_fds) return error.WaitFailed;
-        var fds: [1 + max_extra_fds]std.posix.pollfd = undefined;
-        fds[0] = .{ .fd = self.stream.socket.handle, .events = std.posix.POLL.IN, .revents = 0 };
-        for (extra, 0..) |fd, i| fds[1 + i] = fd;
-        const waited = os.wait(fds[0 .. 1 + extra.len], timeout_ms) catch return error.WaitFailed;
-        for (extra, 0..) |*fd, i| fd.revents = fds[1 + i].revents;
-        return switch (waited) {
-            .ready => if (fds[0].revents != 0) .readable else .extra,
-            .timed_out => .timed_out,
-            .interrupted => .interrupted,
-        };
+        return self.pollFor(Readiness, .readable, std.posix.POLL.IN, extra, timeout_ms);
     }
 
     fn writable(self: *PollWait, extra: []std.posix.pollfd, timeout_ms: i32) Wait.Error!Writability {
+        return self.pollFor(Writability, .writable, std.posix.POLL.OUT, extra, timeout_ms);
+    }
+
+    fn pollFor(self: *PollWait, comptime Answer: type, socket_ready: Answer, events: i16, extra: []std.posix.pollfd, timeout_ms: i32) Wait.Error!Answer {
         if (extra.len > max_extra_fds) return error.WaitFailed;
         var fds: [1 + max_extra_fds]std.posix.pollfd = undefined;
-        fds[0] = .{ .fd = self.stream.socket.handle, .events = std.posix.POLL.OUT, .revents = 0 };
+        fds[0] = .{ .fd = self.stream.socket.handle, .events = events, .revents = 0 };
         for (extra, 0..) |fd, i| fds[1 + i] = fd;
         const waited = os.wait(fds[0 .. 1 + extra.len], timeout_ms) catch return error.WaitFailed;
         for (extra, 0..) |*fd, i| fd.revents = fds[1 + i].revents;
         return switch (waited) {
-            .ready => if (fds[0].revents != 0) .writable else .extra,
+            .ready => if (fds[0].revents != 0) socket_ready else .extra,
             .timed_out => .timed_out,
             .interrupted => .interrupted,
         };

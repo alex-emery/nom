@@ -1,4 +1,4 @@
-//! The GTK C bindings, with GObject ref, unref, signal connect, CSS class, visibility, label text, icon, scroll-into-view, point-in-another-widget, a revealer's place in a box past those leaving, drag content and GLib source helpers, GTK's word on whether the desktop allows animation, and a GTask helper that runs a function on GLib's worker pool.
+//! The GTK C bindings, with GObject ref, unref, signal connect, a method bound as a signal's handler (bind, bind3), CSS class, visibility, label text, a left-aligned label (label), a flat icon button (flatButton), icon, scroll-into-view, point-in-another-widget, a revealer's place in a box past those leaving, drag content and GLib source helpers, GTK's word on whether the desktop allows animation, and a GTask helper that runs a function on GLib's worker pool.
 //! Building block: GObject helpers.
 const std = @import("std");
 
@@ -28,13 +28,33 @@ pub fn pointIn(widget: *c.GtkWidget, p: [2]f64, target: *c.GtkWidget) ?[2]f64 {
     return if (c.gtk_widget_compute_point(widget, target, &from, &to) == 0) null else .{ to.x, to.y };
 }
 
-pub fn setText(label: *c.GtkWidget, text: []const u8) void {
+pub fn setText(widget: *c.GtkWidget, text: []const u8) void {
     var buf: [512]u8 = undefined;
     const n = @min(text.len, buf.len - 1);
-    if (std.mem.eql(u8, std.mem.span(c.gtk_label_get_text(@ptrCast(label))), text[0..n])) return;
+    if (std.mem.eql(u8, std.mem.span(c.gtk_label_get_text(@ptrCast(widget))), text[0..n])) return;
     @memcpy(buf[0..n], text[0..n]);
     buf[n] = 0;
-    c.gtk_label_set_text(@ptrCast(label), &buf);
+    c.gtk_label_set_text(@ptrCast(widget), &buf);
+}
+
+pub fn label(text: []const u8, class: [*:0]const u8, chars: c_int) *c.GtkWidget {
+    const l = c.gtk_label_new("").?;
+    setText(l, text);
+    c.gtk_widget_add_css_class(l, class);
+    c.gtk_label_set_xalign(@ptrCast(l), 0);
+    if (chars > 0) {
+        c.gtk_label_set_ellipsize(@ptrCast(l), c.PANGO_ELLIPSIZE_END);
+        c.gtk_label_set_max_width_chars(@ptrCast(l), chars);
+    }
+    return l;
+}
+
+pub fn flatButton(icon: [:0]const u8, tooltip: ?[:0]const u8) *c.GtkWidget {
+    const button = c.gtk_button_new_from_icon_name(icon.ptr).?;
+    c.gtk_widget_add_css_class(button, "flat");
+    c.gtk_widget_set_focus_on_click(button, 0);
+    if (tooltip) |text| c.gtk_widget_set_tooltip_text(button, text.ptr);
+    return button;
 }
 
 pub fn animationsOn() bool {
@@ -169,8 +189,7 @@ pub fn inThread(comptime In: type, comptime Out: type, input: In, work: *const f
         fn answered(_: [*c]c.GObject, res: ?*c.GAsyncResult, data: c.gpointer) callconv(.c) void {
             const job: *@This() = @ptrCast(@alignCast(data));
             defer std.heap.c_allocator.destroy(job);
-            var err: ?*c.GError = null;
-            const result: *Result = @ptrCast(@alignCast(c.g_task_propagate_pointer(@ptrCast(res), &err) orelse return if (err) |e| c.g_error_free(e)));
+            const result: *Result = @ptrCast(@alignCast(c.g_task_propagate_pointer(@ptrCast(res), null) orelse return));
             defer std.heap.c_allocator.destroy(result);
             job.done(job.ctx, result.output);
         }

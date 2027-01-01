@@ -60,14 +60,10 @@ pub fn headerSeat(mode: config.TitleRow, floating: bool) Seat {
     return if (mode == .always or floating) .above else .over;
 }
 
-/// Whether a header is out now: one above always is; one over shows while
-/// the pointer is at the pane's top under Show on hover, or while Reveal Pane
-/// Header holds it, under hover or hidden alike.
 pub fn headerShows(mode: config.TitleRow, floating: bool, pointer_at_top: bool, revealed: bool) bool {
     return headerSeat(mode, floating) == .above or revealed or (mode == .hover and pointer_at_top);
 }
 
-/// The active pane highlight's colour and its strength in percent.
 pub const Highlight = struct { rgb: u24, percent: u8 };
 
 /// The highlight drawn from its settings: the chrome's accent, the
@@ -89,7 +85,6 @@ pub fn backdrop(h: Highlight) u8 {
 
 pub const Cell = struct { col: u16, text: []const u8, width: u2 };
 
-/// The preedit's cells and the column its cursor is drawn at.
 pub const Preedit = struct { cells: []const Cell, cursor: u16 };
 
 /// The cells `text` covers from column `start` of a grid `cols` wide, with
@@ -129,17 +124,11 @@ const fixture = @import("fixture.zig");
 
 test "the preedit's cells sit at the cursor, a wide character takes two, and none passes the right edge" {
     var buf: [16]Cell = undefined;
-    // Two wide characters at column 3 of 10, the cursor after both or
-    // between them.
     try fixture.expectCells(preeditCells("\u{65e5}\u{672c}", 2, 3, 10, &buf), &.{ .{ .col = 3, .text = "\u{65e5}", .width = 2 }, .{ .col = 5, .text = "\u{672c}", .width = 2 } }, 7);
     try fixture.expectCells(preeditCells("\u{65e5}\u{672c}", 1, 3, 10, &buf), &.{ .{ .col = 3, .text = "\u{65e5}", .width = 2 }, .{ .col = 5, .text = "\u{672c}", .width = 2 } }, 5);
-    // A combining mark joins its character's cell.
     try fixture.expectCells(preeditCells("e\u{301}x", 2, 0, 10, &buf), &.{ .{ .col = 0, .text = "e\u{301}", .width = 1 }, .{ .col = 1, .text = "x", .width = 1 } }, 1);
-    // At the right edge: the wide character that doesn't fit and all after
-    // it go, and the cursor stays on the last column.
     try fixture.expectCells(preeditCells("abc\u{65e5}d", 5, 7, 10, &buf), &.{ .{ .col = 7, .text = "a", .width = 1 }, .{ .col = 8, .text = "b", .width = 1 }, .{ .col = 9, .text = "c", .width = 1 } }, 9);
     try fixture.expectCells(preeditCells("\u{65e5}", 1, 9, 10, &buf), &.{}, 9);
-    // An empty preedit draws nothing, its cursor where the terminal's is.
     try fixture.expectCells(preeditCells("", 0, 4, 10, &buf), &.{}, 4);
 }
 

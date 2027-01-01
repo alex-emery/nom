@@ -46,25 +46,22 @@ pub const Page = struct {
         c.gtk_box_append(@ptrCast(box), list);
 
         self.* = .{ .win = win, .box = box, .row = row, .info = info, .restart = restart, .stop = stop, .notice = notice, .notice_restart = notice_restart };
-        g.connect(restart, "clicked", &restartPressed, self);
-        g.connect(notice_restart, "clicked", &restartPressed, self);
-        g.connect(stop, "clicked", &stopPressed, self);
-        g.connect(box, "destroy", &destroyed, self);
+        g.connect(restart, "clicked", g.bind(Page, Page.restartPressed), self);
+        g.connect(notice_restart, "clicked", g.bind(Page, Page.restartPressed), self);
+        g.connect(stop, "clicked", g.bind(Page, Page.stopPressed), self);
+        g.connect(box, "destroy", g.bind(Page, Page.destroyed), self);
         return self;
     }
 
-    fn destroyed(_: *c.GtkWidget, data: ?*anyopaque) callconv(.c) void {
-        const self: *Page = @ptrCast(@alignCast(data));
+    fn destroyed(self: *Page) void {
         self.win.alloc.destroy(self);
     }
 
-    fn restartPressed(_: *c.GtkButton, data: ?*anyopaque) callconv(.c) void {
-        const self: *Page = @ptrCast(@alignCast(data));
+    fn restartPressed(self: *Page) void {
         self.win.askServer(self.box, true);
     }
 
-    fn stopPressed(_: *c.GtkButton, data: ?*anyopaque) callconv(.c) void {
-        const self: *Page = @ptrCast(@alignCast(data));
+    fn stopPressed(self: *Page) void {
         self.win.askServer(self.box, false);
     }
 

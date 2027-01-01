@@ -4,8 +4,6 @@ const os = @import("os.zig");
 const install = @import("install.zig");
 const signature = @import("desk/signature.zig");
 const test_log = @import("test_log.zig");
-const linux = std.os.linux;
-const Dir = std.Io.Dir;
 
 const testing = std.testing;
 
@@ -21,7 +19,7 @@ pub const Running = struct {
     pub fn init(self: *Running) !void {
         const a = testing.allocator;
         self.tmp = testing.tmpDir(.{ .iterate = true });
-        try Dir.cwd().copyFile("/bin/cat", self.tmp.dir, "nom-gui", os.io(), .{});
+        try std.Io.Dir.cwd().copyFile("/bin/cat", self.tmp.dir, "nom-gui", os.io(), .{});
         try self.tmp.dir.setFilePermissions(os.io(), "nom-gui", .fromMode(0o770), .{});
         self.was = try self.tmp.dir.readFileAlloc(os.io(), "nom-gui", a, .unlimited);
         self.folder = try test_log.tmpPath(&self.tmp);
@@ -36,7 +34,7 @@ pub const Running = struct {
     pub fn deinit(self: *Running) void {
         for (self.child.ends[0..2]) |end| os.close(end.?);
         var status: i32 = undefined;
-        _ = linux.waitpid(self.child.pid, &status, 0);
+        _ = std.os.linux.waitpid(self.child.pid, &status, 0);
         for ([_][]u8{ self.was, self.exe }) |held| testing.allocator.free(held);
         for ([_][:0]u8{ self.folder, self.path }) |held| testing.allocator.free(held);
         self.tmp.cleanup();

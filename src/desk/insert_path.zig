@@ -90,7 +90,6 @@ pub fn notice(listing: Listing) []const u8 {
     };
 }
 
-/// The folder above an absolute path; null at the root, and for no path.
 pub fn parent(path: []const u8) ?[]const u8 {
     const trimmed = std.mem.trimEnd(u8, path, "/");
     if (trimmed.len == 0) return null;
@@ -98,7 +97,6 @@ pub fn parent(path: []const u8) ?[]const u8 {
     return if (slash == 0) "/" else trimmed[0..slash];
 }
 
-/// A path as the person reads it: under ~ when inside the home.
 pub fn tilde(arena: std.mem.Allocator, home: []const u8, abs: []const u8) ![]u8 {
     if (under(home, abs)) |rest| return if (rest.len == 0) arena.dupe(u8, "~") else std.fmt.allocPrint(arena, "~/{s}", .{rest});
     return arena.dupe(u8, abs);

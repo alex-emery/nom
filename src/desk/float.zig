@@ -14,7 +14,6 @@ pub fn edgeAt(w: f64, h: f64, x: f64, y: f64) Edge {
     return .{ .left = x < band_px, .right = x >= w - band_px, .top = y < band_px, .bottom = y >= h - band_px };
 }
 
-/// The pointer over an edge: null on none.
 pub fn cursor(e: Edge) ?[*:0]const u8 {
     const across = e.left or e.right;
     const down = e.top or e.bottom;

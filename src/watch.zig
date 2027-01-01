@@ -61,7 +61,6 @@ pub const Word = packed struct(u64) {
 
 pub const Label = struct { phase: Phase, pane: u16 };
 
-/// One thread's word, written only by that thread.
 pub const Mark = struct {
     word: std.atomic.Value(u64) = .init(0),
 
@@ -81,8 +80,6 @@ pub const Mark = struct {
         self.put(.{ .outer = phase, .label = phase, .since_ms = now_ms });
     }
 
-    /// Renames what the thread is in, keeping the spell's start; returns
-    /// the old label for `back`.
     pub fn label(self: *Mark, phase: Phase, pane: u16) Label {
         var w = self.read();
         const old: Label = .{ .phase = w.label, .pane = w.pane };
@@ -97,7 +94,6 @@ pub const Mark = struct {
     }
 };
 
-/// ms on the monotonic clock, cut to 32 bits; compared by wrapping.
 pub fn nowMs() u32 {
     return @truncate(os.monotonicNs() / std.time.ns_per_ms);
 }
@@ -122,7 +118,6 @@ pub const Busy = struct {
 
 pub const Report = struct {
     kind: enum { stall, end },
-    /// The spell's first report.
     first: bool = false,
     outer: Phase,
     label: Phase,
@@ -172,7 +167,6 @@ pub const Slow = struct {
     }
 };
 
-/// The watchdog's memory of one mark's spell.
 pub const Tracked = struct {
     outer: Phase = .none,
     since_ms: u32 = 0,
@@ -213,7 +207,6 @@ pub fn check(word: u64, now_ms: u32, tracked: *Tracked) ?Report {
     return .{ .kind = .stall, .first = !tracked.reported, .outer = w.outer, .label = w.label, .pane = w.pane, .ms = age };
 }
 
-/// A thread's stalls as the watchdog saw them, for the stats overlay.
 pub const Stalls = struct {
     count: std.atomic.Value(u32) = .init(0),
     longest_ms: std.atomic.Value(u32) = .init(0),
@@ -244,7 +237,6 @@ pub const Entry = struct {
     from: Load = .{},
     next: ?*Entry = null,
 
-    /// Makes the calling thread the one whose state the stall lines carry.
     pub fn bindThread(self: *Entry) void {
         self.tid.store(std.Thread.getCurrentId(), .release);
     }
@@ -256,7 +248,6 @@ pub const Entry = struct {
     }
 };
 
-/// A report copied out of the registry, with its host label held here.
 pub const Found = struct {
     report: Report,
     who: log.Who,
@@ -344,7 +335,6 @@ pub const Registry = struct {
         };
     }
 
-    /// Checks marks until `out` is full; the rest wait for the next scan.
     pub fn scan(self: *Registry, now_ms: u32, out: []Found) usize {
         const n = self.checkMarks(now_ms, out);
         for (out[0..n]) |f| if (f.report.kind == .end) {
@@ -395,14 +385,11 @@ pub const Registry = struct {
 };
 
 pub var registry: Registry = .{};
-/// The main thread's mark, which application.zig's poll hook moves.
 pub var main: Entry = .{ .who = .main };
 
 var stop_pipe: ?[2]c_int = null;
 var thread: std.Thread = undefined;
 
-/// Joins the main thread's mark and starts the watchdog; a second call
-/// does nothing.
 pub fn start() !void {
     if (stop_pipe != null) return;
     const pipe = try os.pipe2(.{ .NONBLOCK = true, .CLOEXEC = true });
@@ -486,7 +473,7 @@ fn readProc(tid: std.Thread.Id) Proc {
 fn readTask(tid: std.Thread.Id, name: []const u8, buf: []u8) ?[]const u8 {
     var path_buf: [64]u8 = undefined;
     const path = std.fmt.bufPrint(&path_buf, "/proc/self/task/{d}/{s}", .{ tid, name }) catch return null;
-    return readFile(path, buf);
+    return os.readHead(path, buf);
 }
 
 pub fn diskPressure() ?u8 {
@@ -495,19 +482,13 @@ pub fn diskPressure() ?u8 {
 
 fn pressureAt(path: []const u8) ?u8 {
     var buf: [128]u8 = undefined;
-    return parsePressure(readFile(path, &buf) orelse return null);
+    return parsePressure(os.readHead(path, &buf) orelse return null);
 }
 
 fn parsePressure(text: []const u8) ?u8 {
     const figures = std.mem.cutPrefix(u8, text, "some avg10=") orelse return null;
     const share = std.fmt.parseFloat(f32, std.mem.sliceTo(figures, ' ')) catch return null;
     return std.math.lossyCast(u8, @round(share));
-}
-
-fn readFile(path: []const u8, buf: []u8) ?[]const u8 {
-    const fd = os.open(path, .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0) catch return null;
-    defer os.close(fd);
-    return buf[0 .. os.read(fd, buf) catch return null];
 }
 
 const testing = std.testing;
@@ -569,8 +550,6 @@ test "two 60 ms labels in one spell report at 100 ms, a label change never ends 
     const since = std.math.maxInt(u32) - 49;
     try testing.expectEqual(@as(?Report, null), check(test_log.wordOf(.work, .drain, since), 199, &wrapped));
     try testing.expectEqual(@as(u32, 250), check(test_log.wordOf(.work, .drain, since), 200, &wrapped).?.ms);
-    // A spell another thread began after the scan read the clock is no
-    // age yet, not one that wrapped round.
     var early: Tracked = .{};
     try testing.expectEqual(@as(?Report, null), check(test_log.wordOf(.work, .drain, 1000), 995, &early));
     try testing.expectEqual(@as(u32, 250), check(test_log.wordOf(.work, .drain, 1000), 1250, &early).?.ms);
@@ -669,6 +648,5 @@ test "the registry reports each joined mark's stall once with its who and its th
     try testing.expectEqualStrings(" state=D wchan=balance_dirty_pages majflt=212", try std.fmt.bufPrint(&buf, "{f}", .{p}));
     try testing.expectEqual(@as(?Proc, null), parseStat("4242 (pane 3) up) D 1 4242"));
     try testing.expectEqualStrings("", try std.fmt.bufPrint(&buf, "{f}", .{readProc(0)}));
-    // A thread reading its own state is running.
     try testing.expectEqual(@as(u8, 'R'), readProc(std.Thread.getCurrentId()).state);
 }

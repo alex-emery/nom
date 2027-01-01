@@ -20,7 +20,6 @@ pub fn summary(facts: ?*const store.Facts) store.Facts.State {
     };
 }
 
-/// Done, error and blocked ask for the person.
 fn attends(s: store.Facts.State) bool {
     return severity(s) >= severity(.done);
 }
@@ -67,7 +66,6 @@ fn settledTime(updated_ms: i64, now_ms: i64) i64 {
     return @min(updated_ms, now_ms - std.time.ms_per_min);
 }
 
-/// The per-state switches config.toml sets for a summary; idle has none.
 pub fn switches(n: *const config.NotificationOptions, s: store.Facts.State) config.Switches {
     return switch (s) {
         .idle => .{},
@@ -207,7 +205,6 @@ pub const Attention = struct {
                 if (self.unseen.remove(.{ .host = host, .block = e.key_ptr.* })) changed = true;
             };
             if (!self.settled.contains(h.handle)) continue;
-            // A block the host no longer has takes its marks with it.
             inline for (.{ .{ &self.unseen, true }, .{ &self.idle_fresh, false } }) |pair| {
                 var gone = pair[0].keyIterator();
                 while (gone.next()) |key| if (key.host == host and !h.facts.contains(key.block)) {
@@ -271,7 +268,6 @@ pub const Attention = struct {
         if (!(try self.unread.getOrPut(a, tab)).found_existing) self.gen +%= 1;
     }
 
-    /// Mark as Read: the tab's unread mark and every block's unseen go.
     pub fn markRead(self: *Attention, h: *const store.Host, w: *const api.Window) void {
         const host = shown(h) orelse return;
         var went = if (w.window_id) |id| self.unread.remove(.{ .host = host, .window = id }) else false;
@@ -296,8 +292,6 @@ pub const Attention = struct {
         return false;
     }
 
-    /// A block risen and not yet seen, as its tab shows it: while its host
-    /// is up, once the block's status is known again.
     pub fn blockUnseen(self: *const Attention, h: *const store.Host, block: api.BlockId) bool {
         const host = shown(h) orelse return false;
         const f = h.factsOf(block) orelse return false;
@@ -308,7 +302,6 @@ pub const Attention = struct {
         return map.contains(.{ .host = shown(h) orelse return false, .window = w.window_id orelse return false });
     }
 
-    /// Marked unread with Mark as Unread.
     pub fn unreadTab(self: *const Attention, h: *const store.Host, w: *const api.Window) bool {
         return tabIn(&self.unread, h, w);
     }
@@ -329,8 +322,6 @@ pub const Attention = struct {
         return false;
     }
 
-    /// Tabs on hosts that are up, not muted, and marked unread or holding an
-    /// unseen block whose state counts in the badge.
     pub fn badge(self: *const Attention, s: *const store.Store, n: *const config.NotificationOptions) usize {
         if (!n.badge) return 0;
         var count: usize = 0;
@@ -432,8 +423,7 @@ fn shown(h: *const store.Host) ?store.HostKey {
     return if (h.isUp()) h.key else null;
 }
 
-/// True when the host held any.
-fn dropFrom(map: anytype, host: store.HostKey) bool {
+pub fn dropFrom(map: anytype, host: store.HostKey) bool {
     var held = false;
     var it = map.keyIterator();
     while (it.next()) |k| if (k.host == host) {
@@ -666,14 +656,12 @@ test "a rise marks a block unseen until it is looked at, a key, Mark as Read or 
     }.of;
     try expectListed(&.{ .{ wid[0], b[1], .blocked, true }, .{ wid[1], b[2], .@"error", true }, .{ wid[0], b[0], .done, false } }, try att.activity(arena, s, &n, now));
 
-    // A key in the blocked pane sees it; a second key changes nothing.
     try testing.expect(att.typed(h, b[1]));
     try testing.expect(att.gen != gen);
     gen = att.gen;
     try testing.expect(!att.typed(h, b[1]));
     try testing.expect(att.gen == gen);
 
-    // Mark as Unread counts the tab; a key in any of its panes clears it.
     try att.markUnread(ta, tab(h, wid[0]));
     try testing.expect(att.gen != gen);
     gen = att.gen;
@@ -685,10 +673,8 @@ test "a rise marks a block unseen until it is looked at, a key, Mark as Read or 
     try testing.expect(att.typed(h, b[0]));
     try testing.expect(!att.marked(h, &windows[0]));
 
-    // An unread tab with no status sits in Done.
     try att.markUnread(ta, tab(h, wid[2]));
     try expectListed(&.{ .{ wid[0], b[1], .blocked, false }, .{ wid[1], b[2], .@"error", true }, .{ wid[0], b[0], .done, false }, .{ wid[2], b[3], .done, true } }, try att.activity(arena, s, &n, now));
-    // Mark as Read clears the unread mark and every block's unseen.
     gen = att.gen;
     att.markRead(h, &windows[2]);
     att.markRead(h, &windows[1]);
@@ -698,7 +684,6 @@ test "a rise marks a block unseen until it is looked at, a key, Mark as Read or 
     try testing.expect(att.gen == gen);
     try testing.expect(!att.marked(h, &windows[1]));
 
-    // A muted tab keeps its dot and its Activity row, and leaves the badge.
     try fixture.setState(s, h, b[2], .working, true);
     try att.observe(ta, s, &rises);
     try fixture.setState(s, h, b[2], .blocked, true);
@@ -715,9 +700,6 @@ test "a rise marks a block unseen until it is looked at, a key, Mark as Read or 
     try testing.expect(att.gen != gen);
     try testing.expectEqual(@as(usize, 1), att.badge(s, &n));
 
-    // The switches: badge off counts nothing; a state without "badge" isn't
-    // counted; one with no switch leaves Activity; one without "tabs" draws
-    // nothing on its row, nor does any with Show Activity in Tabs off.
     n.badge = false;
     try testing.expectEqual(@as(usize, 0), att.badge(s, &n));
     n.badge = true;

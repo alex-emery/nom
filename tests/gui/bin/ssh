@@ -12,12 +12,16 @@ drops the connection in words rex's helper doesn't restart a login on and
 takes itself out of the file, and puts the
 question of a line that says ask, a JSON string, to the helper, keeping only
 the SHA-256 of its answer, in ssh-answers-LABEL; a last line that says quit
-ends ssh with its question open. A forward writes its pid to ssh-LABEL.pid in the runtime dir.
+ends ssh with its question open. A forward writes its pid to ssh-LABEL.pid in the runtime dir,
+passes nothing more after a SIGUSR1, as over a link that froze, and logs in as well only where the file's first line says again.
+With BatchMode=yes a host whose file asks refuses every login, forwards too, as
+an ssh that can't ask does.
 """
 import hashlib
 import json
 import os
 from pathlib import Path
+import signal
 import socket
 import subprocess
 import sys
@@ -26,7 +30,7 @@ import time
 from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from tls_proxy import relay
+from tls_proxy import relay, taking
 
 THROWAWAY_REX = Path(__file__).resolve().parents[3] / "tools" / "throwaway_rex.sh"
 FAILURES = {
@@ -46,6 +50,7 @@ def forward(local, remote, pid_file):
     Path(local).unlink(missing_ok=True)
     listener.bind(local)
     listener.listen()
+    signal.signal(signal.SIGUSR1, lambda *_: taking.clear())
     pid_file.write_text(str(os.getpid()))
     while True:
         near, _ = listener.accept()
@@ -83,6 +88,8 @@ def login(path, answers):
                 raise SystemExit(fail("ssh_dispatch_run_fatal: Connection to 192.0.2.7 port 22: Broken pipe", 255))
             if line in ("pass", "refuse"):
                 return line == "pass"
+            if line == "again":
+                continue
             print(line, file=sys.stderr, flush=True)
         shown = end
         time.sleep(.05)
@@ -100,9 +107,13 @@ def main(argv):
     runtime = Path(os.environ["XDG_RUNTIME_DIR"])
     asked = " ".join(command) if command else "forward"
     root = runtime / label
-    if "-L" in options and (label in ("idle", "startfail") or root.is_dir()):
-        return forward(*options[options.index("-L") + 1].split(":"), runtime / f"ssh-{label}.pid")
     waiting = runtime / f"ssh-login-{label}"
+    if "BatchMode=yes" in options and waiting.exists() and "\nask " in "\n" + waiting.read_text():
+        return fail(f"{address}: Permission denied (publickey,password).", 255)
+    if "-L" in options and (label in ("idle", "startfail") or root.is_dir()):
+        if waiting.exists() and waiting.read_text().startswith("again\n") and not login(waiting, runtime / f"ssh-answers-{label}"):
+            return fail(f"{address}: Permission denied (publickey).", 255)
+        return forward(*options[options.index("-L") + 1].split(":"), runtime / f"ssh-{label}.pid")
     if waiting.exists() and not login(waiting, runtime / f"ssh-answers-{label}"):
         return fail(f"{address}: Permission denied (publickey).", 255)
     if label in FAILURES:

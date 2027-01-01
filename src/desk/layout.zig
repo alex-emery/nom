@@ -14,6 +14,7 @@ pub const Placed = struct {
     floating: bool,
     /// One of rex's zooms covers the window with it.
     zoomed: bool = false,
+    lone: bool = false,
 };
 
 /// A border between two parts of a split: before is a block on its left
@@ -71,6 +72,9 @@ pub fn plan(a: std.mem.Allocator, win: *const api.Window) !Plan {
         try walk(a, layer, root, floating, float_zoom, &panes, &dividers, &front);
     }
     if (front) |f| try panes.append(a, f);
+    if (win.blockCount() == 1) for (panes.items) |*p| {
+        p.lone = !p.floating;
+    };
     return .{ .panes = try panes.toOwnedSlice(a), .dividers = try dividers.toOwnedSlice(a) };
 }
 
@@ -717,4 +721,20 @@ test "a minimized layer draws nothing and the two zooms cover the window" {
     try testing.expectEqual(@as(u8, 4), fixture_mod.blockNumber(floating.panes[1]));
     try testing.expectEqual(whole, floating.panes[1].rect);
     try testing.expect(tiled.panes[0].zoomed and !tiled.panes[1].zoomed and floating.panes[1].zoomed and !minimized.panes[0].zoomed);
+
+    const blocks = [_]api.Block{.{ .block_id = api.testId(api.BlockId, 1) }};
+    const floats = [_]api.Block{.{ .block_id = api.testId(api.BlockId, 4) }};
+    const leaf: api.Node = .{ .rect = whole, .block_id = blocks[0].block_id };
+    const over: api.Node = .{ .rect = whole, .block_id = floats[0].block_id };
+    const one: api.Layer = .{ .kind = "tiled", .layout = &leaf, .blocks = &blocks };
+    const float: api.Layer = .{ .kind = "floating", .layout = &over, .blocks = &floats };
+    const only = try plan(a, &.{ .layers = &.{one} });
+    try testing.expect(only.panes[0].lone);
+    const only_zoomed = try plan(a, &.{ .layers = &.{one}, .tiled_zoomed_block_id = blocks[0].block_id });
+    try testing.expect(only_zoomed.panes[0].lone and only_zoomed.panes[0].zoomed);
+    const under_float = try plan(a, &.{ .layers = &.{ one, float } });
+    try testing.expect(!under_float.panes[0].lone);
+    try testing.expect(!under_float.panes[1].lone);
+    const only_float = try plan(a, &.{ .layers = &.{ .{ .kind = "tiled" }, float } });
+    try testing.expect(!only_float.panes[0].lone);
 }

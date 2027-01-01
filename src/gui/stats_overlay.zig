@@ -36,20 +36,19 @@ pub const Frames = struct {
         const clock = c.gtk_widget_get_frame_clock(window) orelse return;
         if (self.clock == clock) return;
         self.clock = clock;
-        g.connect(clock, "before-paint", &beforePaint, self);
-        g.connect(clock, "after-paint", &afterPaint, self);
+        g.connect(clock, "before-paint", g.bind(Frames, Frames.beforePaint), self);
+        g.connect(clock, "after-paint", g.bind(Frames, Frames.afterPaint), self);
     }
 
     fn realized(window: *c.GtkWidget, data: ?*anyopaque) callconv(.c) void {
         from(data).attach(window);
     }
 
-    fn beforePaint(_: *c.GdkFrameClock, data: ?*anyopaque) callconv(.c) void {
-        from(data).label = watch.main.mark.label(.frame, 0);
+    fn beforePaint(self: *Frames) void {
+        self.label = watch.main.mark.label(.frame, 0);
     }
 
-    fn afterPaint(_: *c.GdkFrameClock, data: ?*anyopaque) callconv(.c) void {
-        const self = from(data);
+    fn afterPaint(self: *Frames) void {
         if (self.label) |old| watch.main.mark.back(old);
         self.label = null;
         self.count += 1;

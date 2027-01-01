@@ -390,10 +390,7 @@ fn labelIsNumeric(label: []const u8) bool {
 }
 
 fn parsePort(text: []const u8) ParseError!u16 {
-    if (text.len == 0) return error.InvalidPort;
-    for (text) |c| {
-        if (c < '0' or c > '9') return error.InvalidPort;
-    }
+    if (!labelIsNumeric(text)) return error.InvalidPort;
     if (text.len > 1 and text[0] == '0') return error.InvalidPort;
     const port = std.fmt.parseInt(u16, text, 10) catch return error.InvalidPort;
     if (port == 0) return error.InvalidPort;
@@ -629,8 +626,6 @@ test "endpoint listedDial keeps every TCP and ssh try in order, TLS ones too, or
     };
     try testing.expectEqual(want.len, tries.len);
     for (want, tries.buf[0..tries.len]) |w, got| try testing.expectEqualDeep(w, got);
-    // The server that lists them dialled over a socket here: its listed
-    // sockets are dialled, in their place among the tries.
     const local = listedDial(&.{ "unix:///nowhere/rex.sock", "https://a.invalid" }, true).tries;
     try testing.expectEqual(@as(u8, 2), local.len);
     try testing.expectEqualDeep(@as(Try, .{ .unix = "/nowhere/rex.sock" }), local.buf[0]);
@@ -646,8 +641,6 @@ test "endpoint listedDial keeps every TCP and ssh try in order, TLS ones too, or
     for (cases) |case| try testing.expectEqual(case.want, listedDial(case.endpoints, false).none);
     try testing.expectEqualStrings(refusal(error.SshPassword), listedRefusal(.ssh_password));
     try testing.expect(std.mem.indexOf(u8, listedRefusal(.unsupported_scheme), "ssh://HOST") != null);
-    // Tries past max_listed are not dialled: a bare name lists three, so the
-    // third name's last is dropped and its second is the last one kept.
     const many = listedDial(&.{ "a1.x", "a2.x", "a3.x" }, false).tries;
     try testing.expectEqual(@as(u8, max_listed), many.len);
     try testing.expectEqualDeep(@as(Try, .{ .tcp = .{ .host = "a3.x", .port = tailnet_port, .tls = true } }), many.buf[max_listed - 1]);

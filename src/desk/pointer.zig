@@ -157,7 +157,6 @@ pub const Mouse = struct {
     mods: keys.Mods,
 
     pub fn jsonStringify(self: Mouse, jw: anytype) !void {
-        var mods: [keys.Mods.max_text]u8 = undefined;
         try jw.beginObject();
         try jw.objectField("action");
         try jw.write(@tagName(self.action));
@@ -172,9 +171,7 @@ pub const Mouse = struct {
             };
             try jw.endObject();
         }
-        try writePlace(jw, self.at);
-        try jw.objectField("mods");
-        try jw.write(withoutSuper(self.mods).text(&mods));
+        try writePlaceAndMods(jw, self.at, self.mods);
         try jw.endObject();
     }
 };
@@ -186,7 +183,6 @@ pub const Wheel = struct {
     mods: keys.Mods,
 
     pub fn jsonStringify(self: Wheel, jw: anytype) !void {
-        var mods: [keys.Mods.max_text]u8 = undefined;
         try jw.beginObject();
         inline for (.{ "delta_x", "delta_y", "delta_z" }, .{ 0, if (self.down) @as(i32, 1) else -1, 0 }) |name, value| {
             try jw.objectField(name);
@@ -194,9 +190,7 @@ pub const Wheel = struct {
         }
         try jw.objectField("delta_mode");
         try jw.write("line");
-        try writePlace(jw, self.at);
-        try jw.objectField("mods");
-        try jw.write(withoutSuper(self.mods).text(&mods));
+        try writePlaceAndMods(jw, self.at, self.mods);
         try jw.endObject();
     }
 };
@@ -263,7 +257,7 @@ fn withoutSuper(mods: keys.Mods) keys.Mods {
     return held;
 }
 
-fn writePlace(jw: anytype, at: Place) !void {
+fn writePlaceAndMods(jw: anytype, at: Place, mods: keys.Mods) !void {
     try jw.objectField("x");
     try jw.write(at.x);
     try jw.objectField("y");
@@ -275,6 +269,9 @@ fn writePlace(jw: anytype, at: Place) !void {
     try jw.objectField("y");
     try jw.write(at.py);
     try jw.endObject();
+    var buf: [keys.Mods.max_text]u8 = undefined;
+    try jw.objectField("mods");
+    try jw.write(withoutSuper(mods).text(&buf));
 }
 
 const testing = std.testing;
@@ -383,8 +380,6 @@ test "the pointer's table: each press, drag, release and wheel goes to one consu
     try testing.expect(followsFocus(true, true, false, false, false));
     try testing.expect(!followsFocus(true, false, false, false, false));
     try testing.expect(!followsFocus(false, true, false, false, false) and !followsFocus(true, true, true, false, false) and !followsFocus(true, true, false, true, false) and !followsFocus(true, true, false, false, true));
-    // It asks for a pane once: more motion over it asks again only once
-    // rex's view of its session reaches the answer, or the ask fails.
     const s = api.testId(api.SessionId, 1);
     const other = api.testId(api.SessionId, 2);
     const a = api.testId(api.BlockId, 3);

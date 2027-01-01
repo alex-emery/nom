@@ -115,7 +115,7 @@ pub const Pill = struct {
             c.gtk_widget_add_css_class(button, "flat");
             c.gtk_widget_set_focusable(button, 0);
             c.gtk_widget_set_focus_on_click(button, 0);
-            g.connect(button, "clicked", &clicked, self);
+            g.connect(button, "clicked", g.bind(Pill, Pill.clicked), self);
             return button;
         }
         const text = label(s.text, switch (s.style) {
@@ -135,8 +135,7 @@ pub const Pill = struct {
         return l;
     }
 
-    fn clicked(_: *c.GtkButton, data: ?*anyopaque) callconv(.c) void {
-        const self: *Pill = @ptrCast(@alignCast(data));
+    fn clicked(self: *Pill) void {
         const click = self.click orelse return;
         click.func(click.ctx);
     }

@@ -1,4 +1,4 @@
-//! The hover card's widgets, drawn from card.Card, and the progress pie a row's lead shares.
+//! The hover card's widgets, drawn from card.Card; the progress pie a row's lead shares, and its label wrapping and percent with pie, which the Uploads popover shares.
 const std = @import("std");
 const g = @import("gobject.zig");
 const c = g.c;
@@ -8,8 +8,10 @@ const row_cells = @import("row_cells.zig");
 pub fn build(k: card.Card) *c.GtkWidget {
     const box = c.gtk_box_new(c.GTK_ORIENTATION_VERTICAL, 2).?;
     c.gtk_widget_add_css_class(box, "nom-card");
-    c.gtk_box_append(@ptrCast(box), wrapped(label(k.title, "nom-card-title", 40), 2));
-    if (k.place.len > 0) c.gtk_box_append(@ptrCast(box), label(k.place, "nom-card-place", 40));
+    const heading = wrapped(g.label(k.title, "nom-card-title", 40), 2);
+    if (k.title_whole) c.gtk_label_set_ellipsize(@ptrCast(heading), c.PANGO_ELLIPSIZE_NONE);
+    c.gtk_box_append(@ptrCast(box), heading);
+    if (k.place.len > 0) c.gtk_box_append(@ptrCast(box), g.label(k.place, "nom-card-place", 40));
     const grid = c.gtk_grid_new().?;
     c.gtk_widget_add_css_class(grid, "nom-card-lines");
     c.gtk_grid_set_column_spacing(@ptrCast(grid), 6);
@@ -18,10 +20,10 @@ pub fn build(k: card.Card) *c.GtkWidget {
     for (k.lines, 0..) |line, i| {
         const text = c.gtk_box_new(c.GTK_ORIENTATION_VERTICAL, 0).?;
         c.gtk_widget_set_hexpand(text, 1);
-        c.gtk_box_append(@ptrCast(text), label(line.name, "nom-card-name", 36));
-        if (line.msg.len > 0) c.gtk_box_append(@ptrCast(text), wrapped(label(line.msg, "nom-card-msg", 36), 3));
+        c.gtk_box_append(@ptrCast(text), g.label(line.name, "nom-card-name", 36));
+        if (line.msg.len > 0) c.gtk_box_append(@ptrCast(text), wrapped(g.label(line.msg, "nom-card-msg", 36), 3));
         if (line.dir.len > 0) {
-            const dir = label(line.dir, "nom-card-dir", 36);
+            const dir = g.label(line.dir, "nom-card-dir", 36);
             c.gtk_label_set_ellipsize(@ptrCast(dir), c.PANGO_ELLIPSIZE_MIDDLE);
             c.gtk_box_append(@ptrCast(text), dir);
         }
@@ -42,7 +44,7 @@ pub fn build(k: card.Card) *c.GtkWidget {
         if (last and more > 0) {
             var buf: [32]u8 = undefined;
             const words = std.fmt.bufPrint(&buf, "+{d} more", .{more}) catch unreachable;
-            c.gtk_grid_attach(@ptrCast(grid), label(words, "nom-card-more", 0), 1, y, 3, 1);
+            c.gtk_grid_attach(@ptrCast(grid), g.label(words, "nom-card-more", 0), 1, y, 3, 1);
             y += 1;
             more = 0;
         }
@@ -51,19 +53,23 @@ pub fn build(k: card.Card) *c.GtkWidget {
     return box;
 }
 
-fn label(text: []const u8, class: [*:0]const u8, chars: c_int) *c.GtkWidget {
-    const l = c.gtk_label_new("").?;
-    g.setText(l, text);
-    c.gtk_widget_add_css_class(l, class);
-    c.gtk_label_set_xalign(@ptrCast(l), 0);
-    if (chars > 0) {
-        c.gtk_label_set_ellipsize(@ptrCast(l), c.PANGO_ELLIPSIZE_END);
-        c.gtk_label_set_max_width_chars(@ptrCast(l), chars);
-    }
-    return l;
+pub fn percentPie(p: u7) *c.GtkWidget {
+    const box = c.gtk_box_new(c.GTK_ORIENTATION_HORIZONTAL, 4).?;
+    c.gtk_box_append(@ptrCast(box), g.label("", "nom-card-percent", 0));
+    c.gtk_box_append(@ptrCast(box), pie(14, 0));
+    c.gtk_widget_set_halign(box, c.GTK_ALIGN_END);
+    c.gtk_widget_set_valign(box, c.GTK_ALIGN_START);
+    setPercentPie(box, p);
+    return box;
 }
 
-fn wrapped(l: *c.GtkWidget, lines: c_int) *c.GtkWidget {
+pub fn setPercentPie(box: *c.GtkWidget, p: u7) void {
+    var buf: [8]u8 = undefined;
+    g.setText(c.gtk_widget_get_first_child(box).?, std.fmt.bufPrint(&buf, "{d}%", .{p}) catch unreachable);
+    setPie(c.gtk_widget_get_last_child(box).?, p);
+}
+
+pub fn wrapped(l: *c.GtkWidget, lines: c_int) *c.GtkWidget {
     c.gtk_label_set_wrap(@ptrCast(l), 1);
     c.gtk_label_set_wrap_mode(@ptrCast(l), c.PANGO_WRAP_WORD_CHAR);
     c.gtk_label_set_lines(@ptrCast(l), lines);
@@ -82,15 +88,7 @@ fn state(s: card.State) *c.GtkWidget {
     return switch (s) {
         .none => c.gtk_box_new(c.GTK_ORIENTATION_HORIZONTAL, 0).?,
         .working => row_cells.workingMark(),
-        .progress => |p| progress: {
-            const box = c.gtk_box_new(c.GTK_ORIENTATION_HORIZONTAL, 4).?;
-            var buf: [8]u8 = undefined;
-            c.gtk_box_append(@ptrCast(box), label(std.fmt.bufPrint(&buf, "{d}%", .{p}) catch unreachable, "nom-card-percent", 0));
-            c.gtk_box_append(@ptrCast(box), pie(14, p));
-            c.gtk_widget_set_halign(box, c.GTK_ALIGN_END);
-            c.gtk_widget_set_valign(box, c.GTK_ALIGN_START);
-            break :progress box;
-        },
+        .progress => |p| percentPie(p),
         .blocked => atRight("Blocked", "nom-card-pill"),
         .failed => atRight("Failed", "nom-card-pill"),
         .done => atRight("Done", "nom-card-word"),
@@ -98,7 +96,7 @@ fn state(s: card.State) *c.GtkWidget {
 }
 
 fn atRight(text: []const u8, class: [*:0]const u8) *c.GtkWidget {
-    const l = label(text, class, 0);
+    const l = g.label(text, class, 0);
     c.gtk_widget_set_halign(l, c.GTK_ALIGN_END);
     c.gtk_widget_set_valign(l, c.GTK_ALIGN_START);
     return l;

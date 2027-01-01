@@ -308,20 +308,22 @@ fn argWords(a: std.mem.Allocator, args: std.json.Value) ![]const u8 {
     return out.items;
 }
 
-/// The labels of the action's bindings outside every mode, a sequence's
-/// keys spaced, or "None".
+/// The labels of the action's bindings outside every mode, each once, a
+/// sequence's keys spaced, or "None".
 fn chordsOf(a: std.mem.Allocator, km: *const keymap.Keymap, target: Target, spell: *const fn (keymap.Key, []u8) []const u8) ![]const u8 {
-    var out: std.ArrayList(u8) = .empty;
-    for (km.bindings) |b| {
+    var chords: std.ArrayList([]const u8) = .empty;
+    next: for (km.bindings) |b| {
         if (b.mode.len > 0 or !std.mem.eql(u8, b.action, target.name) or !argsEql(b.args, target.args)) continue;
-        if (out.items.len > 0) try out.appendSlice(a, ", ");
+        var chord: std.ArrayList(u8) = .empty;
         for (b.keys, 0..) |k, i| {
             var buf: [48]u8 = undefined;
-            if (i > 0) try out.append(a, ' ');
-            try out.appendSlice(a, spell(k, &buf));
+            if (i > 0) try chord.append(a, ' ');
+            try chord.appendSlice(a, spell(k, &buf));
         }
+        for (chords.items) |said| if (std.mem.eql(u8, said, chord.items)) continue :next;
+        try chords.append(a, chord.items);
     }
-    return if (out.items.len > 0) out.items else none;
+    return if (chords.items.len > 0) try std.mem.join(a, ", ", chords.items) else none;
 }
 
 /// What the recorder does with a press.
@@ -402,16 +404,20 @@ test "a remote host's keymap opens Microphone…, Speaker… or Change Shortcut�
     try testing.expectEqual(@as(usize, 1), remote.server_actions.len);
 }
 
-test "a recorded shortcut is the person's intent, one per action and arguments, and each host's layer removes the keys that host binds it to beneath, as it spelled them and not a mode's, the recorded key too where the host binds it beneath, never the layer's own binding, so a host that doesn't bind a key has no removal of it; recording again replaces it, the same key changes nothing, clearing keeps a cleared entry, and Go to Tab 2 leaves Go to Tab 1; the rows list each category's actions with their chords, one per arguments value; the filter finds a row by its title, its action or a chord; the recorder saves Ctrl+Insert as rex names it and refuses Insert bare; Copy Shortcuts as Lua writes rex.bind for a key and an action and a comment for what has no documented form; reset empties the list" {
+test "a recorded shortcut is the person's intent, one per action and arguments, and each host's layer removes the keys that host binds it to beneath, as it spelled them and not a mode's, the recorded key too where the host binds it beneath, never the layer's own binding, so a host that doesn't bind a key has no removal of it; recording again replaces it, the same key changes nothing, clearing keeps a cleared entry, and Go to Tab 2 leaves Go to Tab 1; the rows list each category's actions with their chords, a chord bound twice listed once, one per arguments value; the filter finds a row by its title, its action or a chord; the recorder saves Ctrl+Insert as rex names it and refuses Insert bare; Copy Shortcuts as Lua writes rex.bind for a key and an action and a comment for what has no documented form; reset empties the list" {
     const fixture =
         \\{"bindings":[
         \\{"keys":["ctrl+shift+t"],"action":"client.tab.new","source":"nom-defaults"},
+        \\{"keys":["ctrl+shift+t"],"action":"client.tab.new","source":"init.lua:2"},
         \\{"keys":["alt+[Digit1]"],"action":"client.tab.goto","args":{"index":1},"source":"nom-defaults"},
         \\{"keys":["alt+[Digit2]"],"action":"client.tab.goto","args":{"index":2},"source":"nom-defaults"},
         \\{"keys":["ctrl+x"],"action":"client.tab.new","source":"init.lua:3"},
         \\{"keys":["ctrl+a","c"],"action":"client.tab.new","source":"init.lua:4"},
         \\{"keys":["ctrl+shift+pageup"],"action":"pane.zoom","source":"init.lua:6"},
         \\{"keys":["ctrl+alt+enter"],"action":"pane.zoom","source":"init.lua:7"},
+        \\{"keys":["ctrl+alt+return"],"action":"pane.zoom","source":"nom-defaults"},
+        \\{"keys":["ctrl+a","z"],"action":"pane.zoom","source":"init.lua:8"},
+        \\{"keys":["ctrl+a","x"],"action":"pane.zoom","source":"init.lua:9"},
         \\{"keys":["f5"],"action":"client.tab.new","mode":"nomtest","source":"init.lua:5"}],
         \\"actions":[{"name":"mylayout","kind":"lua","title":"Dev Layout","category":"Dev"},{"name":"notes.clear","kind":"block","title":"Clear Notes","keys":[{"key":"G"},{"key":"ctrl+R"}]}]}
     ;
@@ -429,7 +435,6 @@ test "a recorded shortcut is the person's intent, one per action and arguments, 
     try testing.expectEqualStrings(
         \\{"name":"shortcuts","bindings":[{"keys":["ctrl+alt+shift+j"],"action":"client.tab.new"}],"removals":[{"keys":["ctrl+shift+t"],"action":"client.tab.new"},{"keys":["ctrl+x"],"action":"client.tab.new"},{"keys":["ctrl+a","c"],"action":"client.tab.new"}]}
     , try test_shortcuts.layerText(a, try layerFor(a, held.entries, &km)));
-    // Another host binds only the default: it is sent the one removal it has.
     var other = try keymap.Keymap.parse(testing.allocator,
         \\{"bindings":[{"keys":["ctrl+shift+t"],"action":"client.tab.new","source":"nom-defaults"},{"keys":["ctrl+y"],"action":"client.tab.goto","args":{"index":1},"source":"init.lua:2"}]}
     );
@@ -437,7 +442,6 @@ test "a recorded shortcut is the person's intent, one per action and arguments, 
     try testing.expectEqualStrings(
         \\{"name":"shortcuts","bindings":[{"keys":["ctrl+alt+shift+j"],"action":"client.tab.new"}],"removals":[{"keys":["ctrl+shift+t"],"action":"client.tab.new"}]}
     , try test_shortcuts.layerText(a, try layerFor(a, held.entries, &other)));
-    // As rex answers with the layer: the recorded key is the layer's own, and takes no removal.
     var answered = try keymap.Keymap.parse(testing.allocator,
         \\{"bindings":[{"keys":["ctrl+alt+shift+j"],"action":"client.tab.new","source":"shortcuts"}]}
     );
@@ -449,14 +453,12 @@ test "a recorded shortcut is the person's intent, one per action and arguments, 
     try testing.expectEqualStrings(
         \\{"name":"shortcuts","bindings":[{"keys":["ctrl+x"],"action":"client.tab.new"}],"removals":[{"keys":["ctrl+shift+t"],"action":"client.tab.new"},{"keys":["ctrl+x"],"action":"client.tab.new"},{"keys":["ctrl+a","c"],"action":"client.tab.new"}]}
     , try test_shortcuts.layerText(a, try layerFor(a, held.entries, &km)));
-    // Cleared: no binding, and each host still removes what it binds.
     try testing.expectEqual(Change.changed, try held.record(new_tab, null));
     const cleared = try layerFor(a, held.entries, &km);
     try testing.expectEqual(@as(usize, 0), cleared.bindings.len);
     try testing.expectEqual(@as(usize, 3), cleared.removals.len);
     try testing.expectEqual(Change.unchanged, try held.record(new_tab, null));
 
-    // Go to Tab 2 on Alt+7 removes Alt+2 only, and leaves Go to Tab 1 where it is.
     try testing.expectEqual(Change.changed, try held.record(test_shortcuts.rowTitled(list, "Go to Tab 2").target, "alt+[Digit7]"));
     const two = try layerFor(a, held.entries, &km);
     try testing.expectEqual(@as(usize, 4), two.removals.len);
@@ -466,12 +468,10 @@ test "a recorded shortcut is the person's intent, one per action and arguments, 
     const both = try layerFor(a, held.entries, &km);
     try testing.expectEqual(@as(usize, 2), both.bindings.len);
     try testing.expectEqual(@as(usize, 5), both.removals.len);
-    // A server action nothing binds has nothing to remove.
     try testing.expectEqual(Change.changed, try held.record(.{ .name = "mylayout" }, "ctrl+shift+alt+l"));
     const lua = try layerFor(a, held.entries, &km);
     try testing.expectEqual(@as(usize, 3), lua.bindings.len);
     try testing.expectEqual(@as(usize, 5), lua.removals.len);
-    // A refetch frees the keymap the rows were listed from while the recorder is open: the row holds its own strings.
     {
         var gone = try keymap.Keymap.parse(testing.allocator, fixture);
         const held_rows = try rows(a, &gone);
@@ -490,7 +490,6 @@ test "a recorded shortcut is the person's intent, one per action and arguments, 
         try testing.expectEqualStrings("ctrl+R", notes.removals[1].keys[0]);
     }
 
-    // The rows: each category together, in the order each first appears; the chords of every binding outside a mode.
     var seen: std.ArrayList([]const u8) = .empty;
     for (list, 0..) |row, i| {
         if (i > 0 and std.mem.eql(u8, row.category, list[i - 1].category)) continue;
@@ -501,6 +500,7 @@ test "a recorded shortcut is the person's intent, one per action and arguments, 
     try testing.expectEqualStrings("Actions", list[list.len - 1].category);
     const chords = [_][2][]const u8{
         .{ "New Tab", "Ctrl+Shift+T, Ctrl+X, Ctrl+A C" },
+        .{ "Zoom Pane", "Ctrl+Shift+Page Up, Ctrl+Alt+Return, Ctrl+A Z, Ctrl+A X" },
         .{ "Go to Tab", none },
         .{ "Go to Tab 1", "Alt+1" },
         .{ "Go to Tab 2", "Alt+2" },
@@ -510,14 +510,12 @@ test "a recorded shortcut is the person's intent, one per action and arguments, 
     for (chords) |want| try testing.expectEqualStrings(want[1], test_shortcuts.rowTitled(list, want[0]).chords);
     for (list) |row| try testing.expect(!std.mem.eql(u8, row.title, "Enter Mode"));
 
-    // Settings › Shortcuts' filter finds a row by its title, its action or any chord, as typed in any case.
     const new_row = test_shortcuts.rowTitled(list, "New Tab");
     for ([_][]const u8{ "", "new", "TAB.NEW", "ctrl+x", "ctrl+SHIFT+t" }) |query| try testing.expect(matches(new_row, query));
     const zoom = test_shortcuts.rowTitled(list, "Zoom Pane");
     for ([_][]const u8{ "ctrl+alt+enter", "return", "pageup", "page up" }) |query| try testing.expect(matches(zoom, query));
     for ([_][]const u8{ "ctrl+k", "tab 2", "None" }) |query| try testing.expect(!matches(new_row, query));
     try testing.expect(matches(test_shortcuts.rowTitled(list, "Dev Layout"), "none"));
-    // A row's target is its action with its arguments: Go to Tab 2's, read again, and not Go to Tab 1's.
     const tab_2 = test_shortcuts.rowTitled(list, "Go to Tab 2").target;
     try testing.expect(tab_2.eql(.{ .name = "client.tab.goto", .args = try own(arena.allocator(), tab_2.args) }));
     try testing.expect(!tab_2.eql(test_shortcuts.rowTitled(list, "Go to Tab 1").target));
@@ -526,7 +524,6 @@ test "a recorded shortcut is the person's intent, one per action and arguments, 
     try testing.expectEqualDeep(Verdict{ .save = "ctrl+insert" }, judge(.{ .ctrl = true, .code = "Insert", .name = "insert" }, &spelled));
     try testing.expectEqualDeep(Verdict.refuse, judge(.{ .code = "Insert", .name = "insert" }, &spelled));
 
-    // Copy Shortcuts as Lua: rex.bind's documented form for a key and an action, and a comment, never a guess, for a cleared one and one with arguments.
     try testing.expectEqual(Change.changed, try held.record(.{ .name = "client.tab.next" }, "ctrl+alt+q\"\\"));
     const written = try held.lua(a);
     try testing.expectEqualStrings(

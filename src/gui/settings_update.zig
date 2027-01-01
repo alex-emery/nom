@@ -5,6 +5,7 @@ const c = g.c;
 const Window = @import("window.zig").Window;
 const settings_ui = @import("settings.zig");
 const update = @import("../desk/update.zig");
+const row_cells = @import("row_cells.zig");
 
 pub const Row = struct {
     win: *Window,
@@ -34,34 +35,29 @@ pub const Row = struct {
         c.adw_action_row_add_suffix(@ptrCast(row), view);
         c.adw_action_row_add_suffix(@ptrCast(row), button);
         self.* = .{ .win = win, .row = row, .title = title, .failure = failure, .status = status, .view = view, .button = button };
-        g.connect(view, "clicked", &viewPressed, self);
-        g.connect(button, "clicked", &buttonPressed, self);
-        g.connect(row, "destroy", &destroyed, self);
+        g.connect(view, "clicked", g.bind(Row, Row.viewPressed), self);
+        g.connect(button, "clicked", g.bind(Row, Row.buttonPressed), self);
+        g.connect(row, "destroy", g.bind(Row, Row.destroyed), self);
         self.follow();
         return self;
     }
 
     fn line(lines: *c.GtkWidget, class: ?[*:0]const u8) *c.GtkWidget {
-        const label = c.gtk_label_new(null).?;
-        c.gtk_label_set_xalign(@ptrCast(label), 0);
-        c.gtk_label_set_ellipsize(@ptrCast(label), c.PANGO_ELLIPSIZE_END);
+        const label = row_cells.cutLabel();
         if (class) |name| c.gtk_widget_add_css_class(label, name);
         c.gtk_box_append(@ptrCast(lines), label);
         return label;
     }
 
-    fn destroyed(_: *c.GtkWidget, data: ?*anyopaque) callconv(.c) void {
-        const self: *Row = @ptrCast(@alignCast(data));
+    fn destroyed(self: *Row) void {
         self.win.alloc.destroy(self);
     }
 
-    fn viewPressed(_: *c.GtkButton, data: ?*anyopaque) callconv(.c) void {
-        const self: *Row = @ptrCast(@alignCast(data));
+    fn viewPressed(self: *Row) void {
         self.win.updateButton(update.view_release);
     }
 
-    fn buttonPressed(_: *c.GtkButton, data: ?*anyopaque) callconv(.c) void {
-        const self: *Row = @ptrCast(@alignCast(data));
+    fn buttonPressed(self: *Row) void {
         self.win.updateButton((self.win.update.rowButton() orelse return).button.id);
     }
 

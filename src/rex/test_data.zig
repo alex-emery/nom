@@ -9,6 +9,7 @@ const os = @import("../os.zig");
 const test_log = @import("../test_log.zig");
 const host = @import("host.zig");
 const control = @import("control.zig");
+const ssh_tunnel = @import("ssh_tunnel.zig");
 
 const testing = std.testing;
 
@@ -237,10 +238,15 @@ pub const FakeRex = struct {
         \\echo >>"${0%/*}/$host"
         \\printf '%s\n' "$SSH_AUTH_SOCK" >>"${0%/*}/agent"
         \\case $host in
+        \\--color=never) echo "$1" ;;
         \\waits*) echo '{"type":"login_wait","id":"1","step":"started","lines":["One."]}'; read -r _ ;;
         \\slow*) echo '{"type":"login_wait","id":"1","step":"started","lines":["One."]}'; /bin/sleep 0.5; echo '{"type":"ready","network":"unix","socket":"/nonexistent/nom-test/tunnel.sock"}'; read -r _ ;;
         \\asks*) echo '{"type":"prompt","id":"q\"7","kind":"secret","text":"word:","pid":3}'; read -r said; [ "$said" = '{"type":"answer","id":"q\"7","text":"a\"b"}' ] && echo '{"type":"exit","error_kind":"auth"}' ;;
         \\drops*) echo '{"type":"prompt","id":"q","kind":"secret","text":"word:","pid":3}'; read -r _; echo '{"type":"exit","error_kind":"connect"}' ;;
+        \\keeps*) echo '{"type":"prompt","id":"q","kind":"secret","text":"word:","pid":3}'; read -r _; echo $$ >"${0%/*}/helper"; echo '{"type":"login_wait","id":"1","step":"started","lines":["One."]}'; read -r _ ;;
+        \\serves*) echo '{"type":"prompt","id":"q","kind":"secret","text":"word:","pid":3}'; read -r _; echo '{"type":"ready","network":"unix","socket":"'"${0%/*}"'/s"}'; read -r _ ;;
+        \\stays*) echo $$ >"${0%/*}/helper"; /bin/sleep 600 </dev/null >/dev/null & echo $! >"${0%/*}/child"; echo '{"type":"prompt","id":"q","kind":"secret","text":"word:","pid":3}'; read -r _; echo '{"type":"ready","network":"unix","mode":"forward","socket":"'"${0%/*}"'/s"}'; while read -r _; do /bin/cat "${0%/*}/after_answer"; done; kill $! 2>/dev/null ;;
+        \\keyed*) echo $$ >"${0%/*}/helper"; echo '{"type":"ready","network":"unix","mode":"forward","socket":"'"${0%/*}"'/s"}'; read -r _ ;;
         \\login*) echo '{"type":"exit","error_kind":"auth"}' ;;
         \\*) echo '{"type":"ready","network":"unix","socket":"/nonexistent/nom-test/tunnel.sock"}'; read -r _ ;;
         \\esac
@@ -276,13 +282,42 @@ pub const FakeRex = struct {
         return latest_first.first();
     }
 
+    pub fn pid(self: *FakeRex, name: []const u8) !std.os.linux.pid_t {
+        var buf: [32]u8 = undefined;
+        return std.fmt.parseInt(std.os.linux.pid_t, std.mem.trimEnd(u8, try self.tmp.dir.readFile(os.io(), name, &buf), "\n"), 10);
+    }
+
+    pub fn exited(held: std.os.linux.pid_t) bool {
+        return std.os.linux.errno(std.os.linux.kill(held, @fromBackingInt(0))) == .SRCH;
+    }
+
+    pub fn gone(self: *FakeRex, name: []const u8) !bool {
+        return exited(try self.pid(name));
+    }
+
+    pub fn childEnded(self: *FakeRex, within_ms: i32) !bool {
+        const held = ssh_tunnel.holdProcess(try self.pid("child")) orelse return true;
+        defer os.close(held);
+        return test_log.readyWithin(held, within_ms);
+    }
+
+    pub inline fn reconnecting(comptime kind: []const u8) []const u8 {
+        return "{\"type\":\"state\",\"state\":\"reconnecting\",\"mode\":\"forward\",\"error_kind\":\"" ++ kind ++ "\"}\n";
+    }
+
+    pub fn say(self: *FakeRex, text: []const u8) !void {
+        var path: [64]u8 = undefined;
+        const out = try os.open(try std.fmt.bufPrint(&path, "/proc/{d}/fd/1", .{try self.pid("helper")}), .{ .ACCMODE = .WRONLY, .CLOEXEC = true }, 0);
+        defer os.close(out);
+        try os.writeAll(out, text);
+    }
+
     pub fn starts(self: *FakeRex, address: []const u8) !usize {
         var buf: [4096]u8 = undefined;
         return (try self.tmp.dir.readFile(os.io(), address["ssh://".len..], &buf)).len;
     }
 };
 
-/// A wake that writes to the pipe ctx points at, so a test waits for the thread.
 pub fn pipeWake(ctx: ?*anyopaque) void {
     const pipe: *[2]std.posix.fd_t = @ptrCast(@alignCast(ctx.?));
     os.poke(pipe.*);
@@ -320,10 +355,14 @@ pub fn awaitHeard(h: *host.Host, wake: [2]std.posix.fd_t, heard: *std.ArrayList(
                 .login => |login| if (login == null) '.' else '!',
                 .question => |question| if (question == null) ',' else '0' + @as(u8, @intCast(question.?.serial)),
                 .paused => 'p',
-                .down => 'd',
+                .down => |down| if (down.reason == .ssh_cancelled) 'c' else 'd',
                 else => '?',
             });
-            if (in == .question) if (in.question) |question| if (question.asked.why == .timed_out) try heard.append(testing.allocator, 't');
+            if (in == .question) if (in.question) |question| switch (question.asked.why) {
+                .first, .wrong_answer => {},
+                .timed_out => try heard.append(testing.allocator, 't'),
+                .dropped => try heard.append(testing.allocator, 'x'),
+            };
         }
     }
     try testing.expectEqualStrings(want, heard.items);

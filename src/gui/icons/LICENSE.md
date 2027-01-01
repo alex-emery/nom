@@ -43,7 +43,11 @@ an outlined triangle with a bar and a dot, the picture on a down host's page.
 page, was drawn for nom on 2026-12-23 on the same grid: an outlined key.
 `nom-unread-symbolic.svg`, `nom-read-symbolic.svg` and
 `nom-move-to-symbolic.svg`, for a tab's menu, were drawn for nom on 2026-12-26 on
-the same grid: a dot, the same dot hollow, and an arrow that turns right. `nom-prompt-globe-symbolic.svg`, the globe prompt picture
+the same grid: a dot, the same dot hollow, and an arrow that turns right.
+`nom-uploads-symbolic.svg`, an up and a down arrow, a pane header's Uploads
+button, and `nom-move-symbolic.svg`, four arrows, the handle on a pane's title,
+were drawn for nom on 2026-12-30 on the same grid.
+`nom-prompt-globe-symbolic.svg`, the globe prompt picture
 and a remote host's icon, was drawn for nom on 2026-12-16 to the program icons'
 grid: a ring with a meridian and the equator.
 

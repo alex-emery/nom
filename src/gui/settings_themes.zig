@@ -76,13 +76,12 @@ pub const Strip = struct {
         c.gtk_scrolled_window_set_child(@ptrCast(scroller), row);
         c.gtk_box_append(@ptrCast(box), scroller);
         self.* = .{ .win = win, .light = light, .box = box, .row = row, .new = new };
-        g.connect(new, "clicked", &newPressed, self);
-        g.connect(box, "destroy", &destroyed, self);
+        g.connect(new, "clicked", g.bind(Strip, Strip.newPressed), self);
+        g.connect(box, "destroy", g.bind(Strip, Strip.destroyed), self);
         return self;
     }
 
-    fn destroyed(_: *c.GtkWidget, data: ?*anyopaque) callconv(.c) void {
-        const self: *Strip = @ptrCast(@alignCast(data));
+    fn destroyed(self: *Strip) void {
         self.freeCards();
         self.cards.deinit(self.win.alloc);
         if (self.asked) |name| self.win.alloc.free(name);
@@ -127,14 +126,11 @@ pub const Strip = struct {
                 kind = entry.kind;
                 if (group != null) c.gtk_box_append(@ptrCast(self.row), c.gtk_separator_new(c.GTK_ORIENTATION_VERTICAL));
                 const section = c.gtk_box_new(c.GTK_ORIENTATION_VERTICAL, 4).?;
-                const caption = c.gtk_label_new(switch (entry.kind) {
+                const caption = settings_ui.caption(switch (entry.kind) {
                     .default => "Default",
                     .custom => "Custom",
                     .builtin => "Built-in",
-                }).?;
-                c.gtk_label_set_xalign(@ptrCast(caption), 0);
-                c.gtk_widget_add_css_class(caption, "dim-label");
-                c.gtk_widget_add_css_class(caption, "caption");
+                });
                 c.gtk_box_append(@ptrCast(section), caption);
                 group = c.gtk_box_new(c.GTK_ORIENTATION_HORIZONTAL, 8).?;
                 c.gtk_box_append(@ptrCast(section), group);
@@ -146,8 +142,7 @@ pub const Strip = struct {
         }
     }
 
-    fn newPressed(_: *c.GtkButton, data: ?*anyopaque) callconv(.c) void {
-        const self: *Strip = @ptrCast(@alignCast(data));
+    fn newPressed(self: *Strip) void {
         const current = (if (self.light) self.win.cfg.config.theme.light else self.win.cfg.config.theme.dark) orelse themes.defaultName(self.light);
         const start = for (self.cards.items) |card| {
             if (std.mem.eql(u8, card.name, current)) break card.theme;
@@ -184,7 +179,7 @@ fn cardWidget(self: *Card) *c.GtkWidget {
     self.button = c.gtk_button_new().?;
     c.gtk_widget_add_css_class(self.button, "flat");
     c.gtk_button_set_child(@ptrCast(self.button), self.area);
-    g.connect(self.button, "clicked", &picked, self);
+    g.connect(self.button, "clicked", g.bind(Card, picked), self);
     c.gtk_box_append(@ptrCast(cell), self.button);
     const names = c.gtk_box_new(c.GTK_ORIENTATION_HORIZONTAL, 0).?;
     var buf: [256]u8 = undefined;
@@ -196,9 +191,9 @@ fn cardWidget(self: *Card) *c.GtkWidget {
     c.gtk_box_append(@ptrCast(names), label);
     if (self.kind == .custom) {
         const menu = popover.flatMenuButton("view-more-symbolic", &.{
-            .{ .label = "Edit Theme", .ctx = self, .handler = &edited },
-            .{ .label = "Duplicate Theme", .ctx = self, .handler = &duplicated },
-            .{ .label = "Delete Theme", .ctx = self, .handler = &deleted },
+            .{ .label = "Edit Theme", .ctx = self, .handler = g.bind(Card, edited) },
+            .{ .label = "Duplicate Theme", .ctx = self, .handler = g.bind(Card, duplicated) },
+            .{ .label = "Delete Theme", .ctx = self, .handler = g.bind(Card, deleted) },
         });
         c.gtk_box_append(@ptrCast(names), menu);
         self.menu = menu;
@@ -248,23 +243,19 @@ fn drawCard(area: ?*c.GtkDrawingArea, cr: ?*c.cairo_t, width: c_int, height: c_i
     c.cairo_stroke(cr);
 }
 
-fn picked(_: *c.GtkButton, data: ?*anyopaque) callconv(.c) void {
-    const self: *Card = @ptrCast(@alignCast(data));
+fn picked(self: *Card) void {
     self.strip.win.selectTheme(self.strip.light, self.name);
 }
 
-fn edited(_: *c.GtkButton, data: ?*anyopaque) callconv(.c) void {
-    const self: *Card = @ptrCast(@alignCast(data));
+fn edited(self: *Card) void {
     Editor.open(self.strip.win, self.strip.box, self.name, self.theme);
 }
 
-fn duplicated(_: *c.GtkButton, data: ?*anyopaque) callconv(.c) void {
-    const self: *Card = @ptrCast(@alignCast(data));
+fn duplicated(self: *Card) void {
     self.strip.win.duplicateTheme(self.name, self.theme);
 }
 
-fn deleted(_: *c.GtkButton, data: ?*anyopaque) callconv(.c) void {
-    const self: *Card = @ptrCast(@alignCast(data));
+fn deleted(self: *Card) void {
     self.strip.askDelete(self.name);
 }
 
@@ -370,9 +361,9 @@ pub const Editor = struct {
         self.setName(editing orelse "");
         g.connect(name, "changed", g.bind(Editor, Editor.check), self);
         for (buttons) |button| g.connect(button, "notify::rgba", g.bind3(Editor, Editor.check), self);
-        g.connect(sheet.save, "clicked", &savePressed, self);
-        g.connect(sheet.cancel, "clicked", &cancelPressed, self);
-        g.connect(revert, "clicked", &revertPressed, self);
+        g.connect(sheet.save, "clicked", g.bind(Editor, Editor.savePressed), self);
+        g.connect(sheet.cancel, "clicked", g.bind(Editor, Editor.cancelPressed), self);
+        g.connect(revert, "clicked", g.bind(Editor, Editor.revertPressed), self);
         c.g_object_weak_ref(@ptrCast(sheet.dialog), &finalized, self);
         shown = self;
         self.check();
@@ -436,8 +427,7 @@ pub const Editor = struct {
         c.gtk_widget_set_sensitive(self.revert, @intFromBool(self.dirty()));
     }
 
-    fn revertPressed(_: *c.GtkButton, data: ?*anyopaque) callconv(.c) void {
-        const self: *Editor = @ptrCast(@alignCast(data));
+    fn revertPressed(self: *Editor) void {
         self.setName(self.editing orelse "");
         for (self.buttons, self.start_colors) |button, v| {
             var rgba = rgbaOf(v);
@@ -446,8 +436,7 @@ pub const Editor = struct {
         self.check();
     }
 
-    fn savePressed(_: *c.GtkButton, data: ?*anyopaque) callconv(.c) void {
-        const self: *Editor = @ptrCast(@alignCast(data));
+    fn savePressed(self: *Editor) void {
         const name = self.nameText();
         if (themes.nameProblem(self.users, name, self.editing) != null) return;
         var arena = std.heap.ArenaAllocator.init(self.win.alloc);
@@ -460,8 +449,7 @@ pub const Editor = struct {
         _ = c.adw_dialog_close(self.dialog);
     }
 
-    fn cancelPressed(_: *c.GtkButton, data: ?*anyopaque) callconv(.c) void {
-        const self: *Editor = @ptrCast(@alignCast(data));
+    fn cancelPressed(self: *Editor) void {
         if (!self.dirty()) {
             _ = c.adw_dialog_close(self.dialog);
             return;

@@ -1,4 +1,4 @@
-//! The cells a sidebar row and a tab in the tab bar share, drawn from a `rows.Row`: the lead (a tab's icons as a deck on their tiles, its progress pie, a host's icon, spinner or failed mark, and the dot on its corner), the title with the grey text after it and the filter's match, the end with a page per `rows.End` tag, the row's classes, and a dragged row's key as the drag's bytes. Also what the two lists do alike: a row's close x, menu and pointer, rows that open and close their own room and leave the list, the shown one scrolled into view, and the drop line.
+//! The cells a sidebar row and a tab in the tab bar share, drawn from a `rows.Row`: the lead (a tab's icons as a deck on their tiles, its progress pie, a host's icon, spinner or failed mark, and the dot on its corner), the title with the grey text after it (which a pane's header draws its name with too) and the filter's match, the end with a page per `rows.End` tag, the row's classes, and a dragged row's key as the drag's bytes. Also what the two lists do alike: a row's close x, menu and pointer, rows that open and close their own room and leave the list, the shown one scrolled into view, and the drop line.
 //! Building block: A row's cells.
 const std = @import("std");
 const g = @import("gobject.zig");
@@ -147,17 +147,9 @@ fn mutedMark() *c.GtkWidget {
 }
 
 fn endButton(icon: [:0]const u8, tooltip: ?[:0]const u8) *c.GtkWidget {
-    const button = flatButton(icon, tooltip);
+    const button = g.flatButton(icon, tooltip);
     c.gtk_widget_add_css_class(button, "nom-row-button");
     c.gtk_widget_set_valign(button, c.GTK_ALIGN_CENTER);
-    return button;
-}
-
-pub fn flatButton(icon: [:0]const u8, tooltip: ?[:0]const u8) *c.GtkWidget {
-    const button = c.gtk_button_new_from_icon_name(icon.ptr).?;
-    c.gtk_widget_add_css_class(button, "flat");
-    c.gtk_widget_set_focus_on_click(button, 0);
-    if (tooltip) |text| c.gtk_widget_set_tooltip_text(button, text.ptr);
     return button;
 }
 
@@ -195,19 +187,28 @@ pub fn drawState(widget: *c.GtkWidget, row: *const rows.Row) void {
 }
 
 pub fn drawTitle(label: *c.GtkWidget, row: *const rows.Row, palette: *const theme.ChromePalette) void {
+    const hit = if (row.hit) |h| if (h.start + h.len <= row.title.len) foreground(palette.accent, h.start, h.start + h.len) else null else null;
+    drawNamed(label, row.title, row.dim, if (row.shown) palette.soft else palette.quiet, hit);
+}
+
+pub fn drawNamed(label: *c.GtkWidget, name: []const u8, dim: []const u8, grey: ?u24, mark: ?*c.PangoAttribute) void {
     var buf: [600]u8 = undefined;
-    const text = if (row.dim.len == 0) row.title else std.fmt.bufPrint(&buf, "{s} {s}", .{ row.title, row.dim }) catch row.title;
+    const text = if (dim.len == 0) name else std.fmt.bufPrint(&buf, "{s} {s}", .{ name, dim }) catch name;
     g.setText(label, text);
+    greyAfter(label, name.len, grey, mark);
+}
+
+pub fn greyAfter(label: *c.GtkWidget, name_len: usize, grey: ?u24, mark: ?*c.PangoAttribute) void {
     const attrs = c.pango_attr_list_new().?;
     defer c.pango_attr_list_unref(attrs);
-    if (row.dim.len > 0 and text.len > row.title.len) {
-        c.pango_attr_list_insert(attrs, foreground(if (row.shown) palette.soft else palette.quiet, row.title.len + 1, text.len));
-    }
-    if (row.hit) |h| if (h.start + h.len <= row.title.len) c.pango_attr_list_insert(attrs, foreground(palette.accent, h.start, h.start + h.len));
+    const end = std.mem.len(c.gtk_label_get_text(@ptrCast(label)));
+    const dimmed = if (end > name_len) grey else null;
+    if (dimmed) |rgb| c.pango_attr_list_insert(attrs, foreground(rgb, name_len + 1, end));
+    if (mark) |held| c.pango_attr_list_insert(attrs, held);
     const now = c.gtk_label_get_attributes(@ptrCast(label));
     if (now) |held| {
         if (c.pango_attr_list_equal(held, attrs) != 0) return;
-    } else if (row.dim.len == 0 and row.hit == null) return;
+    } else if (dimmed == null and mark == null) return;
     c.gtk_label_set_attributes(@ptrCast(label), attrs);
 }
 
@@ -306,8 +307,7 @@ pub fn Listing(comptime Owner: type, comptime Cells: type) type {
             return !listed(w) and c.gtk_revealer_get_child_revealed(@ptrCast(w.reveal)) == 0;
         }
 
-        fn slid(_: *c.GObject, _: ?*c.GParamSpec, data: ?*anyopaque) callconv(.c) void {
-            const w: *Cells = @ptrCast(@alignCast(data));
+        fn slid(w: *Cells) void {
             const self = w.owner;
             const travelled = c.gtk_revealer_get_transition_duration(@ptrCast(w.reveal)) != 0;
             if (c.gtk_revealer_get_child_revealed(@ptrCast(w.reveal)) != 0) {
@@ -338,10 +338,10 @@ pub fn Listing(comptime Owner: type, comptime Cells: type) type {
         }
 
         pub fn listen(w: *Cells) void {
-            g.connect(w.end.close, "clicked", &closePressed, w);
-            g.connect(w.motion, "notify::contains-pointer", &hoverChanged, w);
+            g.connect(w.end.close, "clicked", g.bind(Cells, closePressed), w);
+            g.connect(w.motion, "notify::contains-pointer", g.bind3(Cells, hoverChanged), w);
             c.gtk_widget_add_controller(w.row, w.motion);
-            g.connect(w.reveal, "notify::child-revealed", &slid, w);
+            g.connect(w.reveal, "notify::child-revealed", g.bind3(Cells, slid), w);
             const secondary = c.gtk_gesture_click_new().?;
             c.gtk_gesture_single_set_button(@ptrCast(secondary), c.GDK_BUTTON_SECONDARY);
             g.connect(secondary, "pressed", &menuPressed, w);
@@ -357,8 +357,7 @@ pub fn Listing(comptime Owner: type, comptime Cells: type) type {
             return c.gtk_event_controller_motion_contains_pointer(@ptrCast(w.motion)) != 0;
         }
 
-        fn hoverChanged(_: *c.GObject, _: ?*c.GParamSpec, data: ?*anyopaque) callconv(.c) void {
-            const w: *Cells = @ptrCast(@alignCast(data));
+        fn hoverChanged(w: *Cells) void {
             _ = w.owner.emit(.{ .hover = .{ .key = w.key, .inside = pointed(w) } });
         }
 
@@ -367,8 +366,7 @@ pub fn Listing(comptime Owner: type, comptime Cells: type) type {
             _ = w.owner.emit(.{ .menu = .{ .key = w.key, .at = .pressed(press, x, y) } });
         }
 
-        fn closePressed(_: *c.GtkButton, data: ?*anyopaque) callconv(.c) void {
-            const w: *Cells = @ptrCast(@alignCast(data));
+        fn closePressed(w: *Cells) void {
             _ = w.owner.emit(.{ .close = w.key });
         }
 
@@ -376,7 +374,7 @@ pub fn Listing(comptime Owner: type, comptime Cells: type) type {
             const target = c.gtk_drop_target_new(c.g_bytes_get_type(), c.GDK_ACTION_MOVE).?;
             c.gtk_drop_target_set_preload(target, 1);
             g.connect(target, "motion", &dropMotion, self);
-            g.connect(target, "leave", &dropLeave, self);
+            g.connect(target, "leave", g.bind(Owner, clearMarks), self);
             g.connect(target, "drop", &dropped, self);
             c.gtk_widget_add_controller(self.list, @ptrCast(target));
         }
@@ -396,10 +394,6 @@ pub fn Listing(comptime Owner: type, comptime Cells: type) type {
         fn clearMarks(self: *Owner) void {
             var it = self.cells.valueIterator();
             while (it.next()) |w| inline for (.{ "nom-drop-above", "nom-drop-below" }) |class| g.setClass(if (Owner.across) w.*.reveal else w.*.row, class, false);
-        }
-
-        fn dropLeave(_: *c.GtkDropTarget, _: f64, _: f64, data: ?*anyopaque) callconv(.c) void {
-            clearMarks(@ptrCast(@alignCast(data)));
         }
 
         fn dropMotion(target: *c.GtkDropTarget, x: f64, y: f64, data: ?*anyopaque) callconv(.c) c.GdkDragAction {

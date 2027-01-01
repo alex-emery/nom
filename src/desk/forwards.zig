@@ -1,4 +1,4 @@
-//! Port forward decisions: whose a forward is and so whether it is listed, "Forward Port…"'s input, the rows of the ports programs listen on, and a localhost link and a sign-in link as targets, the link opened through a forward, when a sign-in's forward is over, a forward's route, and its toasts.
+//! Port forward decisions: whose a forward is and so whether it is listed, "Forward Port…"'s input, the rows of the ports programs listen on, and a localhost link and a sign-in link as targets, the link opened through a forward, when a sign-in's forward is over, a forward's route, its toasts, and the words of one that failed with what its Try Again repeats.
 const std = @import("std");
 const api = @import("../rex/api.zig");
 const toasts = @import("toasts.zig");
@@ -10,9 +10,6 @@ const Item = @import("palette.zig").Item;
 
 pub const no_owner = "No client relays this forward. Close it, or reopen it from a client.";
 pub const needs_rex = "Forwarding needs the rex command on PATH.";
-pub const timed_out = "rex didn't start the forward within 30 seconds.";
-/// A child that ended before it listened and wrote nothing on stderr.
-pub const ended_early = "The forward ended before it started listening.";
 pub const bad_spec = "Type a port, such as 8080, or HOST:PORT";
 /// rex refuses such a link: "port \"99999\" is not a number from 1 to 65535".
 pub const bad_port = "The link's port is not a number from 1 to 65535.";
@@ -206,14 +203,63 @@ pub fn forwarding(pid: i32, to: []const u8, printed: []const u8, buf: []u8) Toas
 }
 
 /// A forward that didn't start: a link's or Forward Port's.
-pub fn failed(pid: i32, to: []const u8, body: []const u8) Toast {
-    return .{ .key = .{ .forward_failed = pid }, .kind = .@"error", .icon = .@"error", .title = if (isLink(to)) "Couldn't forward link" else "Couldn't forward port", .body = body };
+pub fn failed(to: []const u8, body: []const u8) Toast {
+    return .{ .key = .{ .forward_failed = 0 }, .kind = .@"error", .icon = .@"error", .title = if (isLink(to)) "Couldn't forward link" else "Couldn't forward port", .body = body };
 }
 
-/// A child that ended before it listened: its last stderr line, else
-/// that it ended.
-pub fn ended(pid: i32, to: []const u8, why: []const u8) Toast {
-    return failed(pid, to, if (why.len > 0) why else ended_early);
+pub const Why = union(enum) { late, ended: []const u8, no_rex, not_run, no_tunnel };
+
+pub const Ask = struct {
+    host: store.HostKey,
+    session: api.SessionId,
+    target: []const u8,
+    url: ?[]const u8 = null,
+    bind: []const u8 = "127.0.0.1",
+    sign_in: ?forward.SignIn = null,
+
+    pub fn dupe(self: Ask, a: std.mem.Allocator) error{OutOfMemory}!Ask {
+        const to = try a.dupe(u8, self.target);
+        errdefer a.free(to);
+        const url = if (self.url) |link| try a.dupe(u8, link) else null;
+        errdefer if (url) |link| a.free(link);
+        return .{ .host = self.host, .session = self.session, .target = to, .url = url, .bind = try a.dupe(u8, self.bind), .sign_in = self.sign_in };
+    }
+
+    pub fn free(self: Ask, a: std.mem.Allocator) void {
+        a.free(self.target);
+        if (self.url) |link| a.free(link);
+        a.free(self.bind);
+    }
+};
+
+pub const try_again: u32 = 1;
+
+const taken_here = ": bind: address already in use";
+
+pub fn notStarted(a: std.mem.Allocator, n: i32, host: []const u8, ask: Ask, why: Why) error{OutOfMemory}!Toast {
+    const port = ownPort(ask.target);
+    const signing_in = ask.sign_in != null;
+    const reason: []const u8 = switch (why) {
+        .late => std.fmt.comptimePrint("rex didn’t answer within {d} seconds", .{forward.listen_within_ms / 1000}),
+        .ended => |line| if (line.len == 0) "rex stopped before it was ready" else try std.fmt.allocPrint(a, "it failed. rex says: “{s}”", .{line}),
+        .no_rex => "the rex command isn’t on PATH",
+        .not_run => "the rex command couldn’t be started",
+        .no_tunnel => try std.fmt.allocPrint(a, "{s} isn’t connected", .{host}),
+    };
+    const said: struct { title: []const u8, body: []const u8 } = if (signing_in) .{
+        .title = try std.fmt.allocPrint(a, "Couldn’t open a sign-in page from {s}", .{host}),
+        .body = if (why == .ended and std.mem.endsWith(u8, why.ended, taken_here))
+            try std.fmt.allocPrint(a, "A program on {s} asked you to sign in. The sign-in needs port {d} on this computer, but something else is using it. Close that, then try again.", .{ host, port })
+        else
+            try std.fmt.allocPrint(a, "A program on {s} asked you to sign in. nom was connecting this computer to it, but {s}. Try again, or start the sign-in again in its pane.", .{ host, reason }),
+    } else if (isLink(ask.target)) .{
+        .title = try std.fmt.allocPrint(a, "Couldn’t open localhost:{d} from {s}", .{ port, host }),
+        .body = try std.fmt.allocPrint(a, "nom was connecting this computer to that page on {s}, but {s}. Ctrl+click it to try again.", .{ host, reason }),
+    } else .{
+        .title = try std.fmt.allocPrint(a, "Couldn’t forward port {d} from {s}", .{ port, host }),
+        .body = try std.fmt.allocPrint(a, "nom was making that port reachable from this computer through {s}, but {s}. Choose Forward Port… to try again.", .{ host, reason }),
+    };
+    return .{ .key = .{ .forward_failed = n }, .kind = .@"error", .icon = .@"error", .title = said.title, .body = said.body, .fold = .shut, .buttons = .{ if (signing_in) .{ .label = "Try Again", .id = try_again } else null, null }, .again = if (signing_in) ask else null };
 }
 
 /// A link forward's target names its scheme; Forward Port's is HOST:PORT.
@@ -234,7 +280,7 @@ pub fn ownPort(to: []const u8) u16 {
 /// A free-port child is never followed.
 pub fn freePortNext(asked: u16, why: []const u8) bool {
     if (asked == 0) return false;
-    for ([_][]const u8{ ": bind: address already in use", ": bind: permission denied" }) |refused| if (std.mem.endsWith(u8, why, refused)) return true;
+    for ([_][]const u8{ taken_here, ": bind: permission denied" }) |refused| if (std.mem.endsWith(u8, why, refused)) return true;
     return false;
 }
 
@@ -432,12 +478,31 @@ test "a localhost link's forward: its child's target, the link opened through it
     try std.testing.expectEqualStrings("Close Forward", link.buttons[1].?.label);
     try std.testing.expectEqual(@as(?u64, toasts.info_button_ms), toasts.lifetime(link));
     try std.testing.expectEqualStrings("Forwarding db:5432", forwarding(8, "db:5432", "http://localhost:42705", &buf).title);
-    try std.testing.expectEqualStrings("Couldn't forward link", failed(7, "http://localhost:5173", timed_out).title);
-    const port = failed(0, "localhost:8080", needs_rex);
+    try std.testing.expectEqualStrings("Couldn't forward link", failed("http://localhost:99999", bad_port).title);
+    const port = failed("", needs_rex);
     try std.testing.expectEqualStrings("Couldn't forward port", port.title);
     try std.testing.expectEqual(@as(?u64, null), toasts.lifetime(port));
-    try std.testing.expectEqualStrings("connection refused", ended(9, "db:5432", "connection refused").body);
-    try std.testing.expectEqualStrings(ended_early, ended(9, "db:5432", "").body);
+
+    var told_arena = std.heap.ArenaAllocator.init(a);
+    defer told_arena.deinit();
+    const signing_in: forward.SignIn = .{ .block = null, .seen = true };
+    const Told = struct { to: []const u8, why: Why, sign_in: ?forward.SignIn = null, title: []const u8, body: []const u8 };
+    for ([_]Told{
+        .{ .to = "http://localhost:54545", .why = .{ .ended = "Error: listen tcp 127.0.0.1:54545: bind: address already in use" }, .sign_in = signing_in, .title = "Couldn’t open a sign-in page from studio", .body = "A program on studio asked you to sign in. The sign-in needs port 54545 on this computer, but something else is using it. Close that, then try again." },
+        .{ .to = "http://localhost:54545", .why = .late, .sign_in = signing_in, .title = "Couldn’t open a sign-in page from studio", .body = "A program on studio asked you to sign in. nom was connecting this computer to it, but rex didn’t answer within 30 seconds. Try again, or start the sign-in again in its pane." },
+        .{ .to = "http://localhost:80", .why = .{ .ended = "Error: listen tcp 127.0.0.1:80: bind: permission denied" }, .sign_in = signing_in, .title = "Couldn’t open a sign-in page from studio", .body = "A program on studio asked you to sign in. nom was connecting this computer to it, but it failed. rex says: “Error: listen tcp 127.0.0.1:80: bind: permission denied”. Try again, or start the sign-in again in its pane." },
+        .{ .to = "http://localhost:3000", .why = .{ .ended = "" }, .title = "Couldn’t open localhost:3000 from studio", .body = "nom was connecting this computer to that page on studio, but rex stopped before it was ready. Ctrl+click it to try again." },
+        .{ .to = "https://localhost:443", .why = .no_rex, .title = "Couldn’t open localhost:443 from studio", .body = "nom was connecting this computer to that page on studio, but the rex command isn’t on PATH. Ctrl+click it to try again." },
+        .{ .to = "db:5432", .why = .not_run, .title = "Couldn’t forward port 5432 from studio", .body = "nom was making that port reachable from this computer through studio, but the rex command couldn’t be started. Choose Forward Port… to try again." },
+        .{ .to = "localhost:8080", .why = .no_tunnel, .title = "Couldn’t forward port 8080 from studio", .body = "nom was making that port reachable from this computer through studio, but studio isn’t connected. Choose Forward Port… to try again." },
+    }) |row| {
+        errdefer std.debug.print("{s} {t}\n", .{ row.to, row.why });
+        const t = try notStarted(told_arena.allocator(), 7, "studio", .{ .host = @fromBackingInt(1), .session = api.testId(api.SessionId, 1), .target = row.to, .sign_in = row.sign_in }, row.why);
+        try std.testing.expectEqualStrings(row.title, t.title);
+        try std.testing.expectEqualStrings(row.body, t.body);
+        try std.testing.expectEqualStrings(if (row.sign_in != null) "Try Again" else "", if (t.buttons[0]) |b| b.label else "");
+        try std.testing.expectEqual(@as(?u64, null), toasts.lifetime(t));
+    }
     // rex refused the own port here: one child on a free port follows, once.
     const busy = "Error: listening for -L 127.0.0.1:3000:localhost:3000: streamrelay: listen tcp 127.0.0.1:3000: bind: address already in use";
     try std.testing.expect(freePortNext(3000, busy));

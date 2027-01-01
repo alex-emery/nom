@@ -1,4 +1,4 @@
-//! The hover card's content: a tab's title, and each pane and child record with its directory, status and program status message.
+//! The hover card's content: a tab's or a pane's title, and each pane and child record with its directory, status and program status message.
 const std = @import("std");
 const api = @import("../rex/api.zig");
 const store = @import("store.zig");
@@ -12,6 +12,7 @@ pub const Card = struct {
     title: []const u8,
     /// "<session> on <host>", only on a card from an Activity row.
     place: []const u8 = "",
+    title_whole: bool = false,
     lines: []const Line,
 };
 
@@ -38,39 +39,7 @@ pub const max_children = 6;
 /// under it. Every program text passes through status.plain.
 pub fn build(arena: std.mem.Allocator, h: *const store.Host, s: api.SessionId, w: *const api.Window, cfg: *const config.Config, now_ms: i64, from_activity: bool) !Card {
     var lines: std.ArrayList(Line) = .empty;
-    for (w.layerList()) |l| for (l.blockList()) |*b| {
-        const f = if (b.block_id) |id| h.factsOf(id) else null;
-        var name: title.Buf = undefined;
-        var dir: title.Buf = undefined;
-        const pane = lines.items.len;
-        try lines.append(arena, .{
-            .icon = title.paneIcon(f),
-            .name = try status.plainIn(arena, title.pane(b, f, cfg.titles.prefer_generated, &name)),
-            .dir = if (f) |held| try status.plainIn(arena, title.directory(held, &dir)) else "",
-            .state = stateOf(status.summary(f), if (f) |held| status.progress(held) else null),
-        });
-        const held = f orelse continue;
-        const speaks = status.spoken(held, now_ms);
-        var children: usize = 0;
-        for (held.status.items) |*r| {
-            if (r.id.len == 0) {
-                lines.items[pane].msg = try status.plainIn(arena, r.msg);
-                continue;
-            }
-            children += 1;
-            if (children > max_children and r != speaks) {
-                lines.items[pane].more += 1;
-                continue;
-            }
-            try lines.append(arena, .{
-                .depth = 1,
-                .icon = title.icon(&.{ r.effective_app, r.app }),
-                .name = try status.plainIn(arena, if (r.title.len > 0) r.title else r.id),
-                .msg = if (r.state == .blocked or r.state == .@"error") try status.plainIn(arena, r.msg) else "",
-                .state = stateOf(r.state, r.progress),
-            });
-        }
-    };
+    for (w.layerList()) |l| for (l.blockList()) |*b| try addPane(arena, h, &lines, b, cfg, now_ms);
     const focused = if (w.focused_block_id) |b| h.factsOf(b) else null;
     var tab: title.Buf = undefined;
     return .{
@@ -78,6 +47,50 @@ pub fn build(arena: std.mem.Allocator, h: *const store.Host, s: api.SessionId, w
         .place = if (from_activity) try placeOf(arena, h, s) else "",
         .lines = lines.items,
     };
+}
+
+pub fn buildPane(arena: std.mem.Allocator, h: *const store.Host, b: *const api.Block, cfg: *const config.Config, now_ms: i64) !Card {
+    var lines: std.ArrayList(Line) = .empty;
+    try addPane(arena, h, &lines, b, cfg, now_ms);
+    var name: title.Buf = undefined;
+    var dir: title.Buf = undefined;
+    var joined: title.Buf = undefined;
+    const parts = title.pane(b, if (b.block_id) |id| h.factsOf(id) else null, cfg.titles.prefer_generated, &name, &dir);
+    return .{ .title = try status.plainIn(arena, title.line(parts, &joined)), .title_whole = true, .lines = lines.items };
+}
+
+fn addPane(arena: std.mem.Allocator, h: *const store.Host, lines: *std.ArrayList(Line), b: *const api.Block, cfg: *const config.Config, now_ms: i64) !void {
+    const f = if (b.block_id) |id| h.factsOf(id) else null;
+    var name: title.Buf = undefined;
+    var dir: title.Buf = undefined;
+    const pane = lines.items.len;
+    try lines.append(arena, .{
+        .icon = title.paneIcon(f),
+        .name = try status.plainIn(arena, title.pane(b, f, cfg.titles.prefer_generated, &name, &dir).name),
+        .dir = if (f) |held| try status.plainIn(arena, title.directory(held, &dir)) else "",
+        .state = stateOf(status.summary(f), if (f) |held| status.progress(held) else null),
+    });
+    const held = f orelse return;
+    const speaks = status.spoken(held, now_ms);
+    var children: usize = 0;
+    for (held.status.items) |*r| {
+        if (r.id.len == 0) {
+            lines.items[pane].msg = try status.plainIn(arena, r.msg);
+            continue;
+        }
+        children += 1;
+        if (children > max_children and r != speaks) {
+            lines.items[pane].more += 1;
+            continue;
+        }
+        try lines.append(arena, .{
+            .depth = 1,
+            .icon = title.icon(&.{ r.effective_app, r.app }),
+            .name = try status.plainIn(arena, if (r.title.len > 0) r.title else r.id),
+            .msg = if (r.state == .blocked or r.state == .@"error") try status.plainIn(arena, r.msg) else "",
+            .state = stateOf(r.state, r.progress),
+        });
+    }
 }
 
 fn stateOf(summary: store.Facts.State, progress: ?u7) State {
@@ -101,7 +114,7 @@ fn placeOf(arena: std.mem.Allocator, h: *const store.Host, s: api.SessionId) ![]
 const testing = std.testing;
 const fixture = @import("fixture.zig");
 
-test "a card lists the tab's panes in layer order with their directory and status, each pane's child records under it up to six and the one that speaks for the pane, with a blocked or failed one's message, and its place only from Activity" {
+test "a card lists the tab's panes in layer order with their directory and status, each pane's child records under it up to six and the one that speaks for the pane, with a blocked or failed one's message, and its place only from Activity; a pane's own card is headed by its name and directory and lists it alone with its records" {
     var fx: fixture.Fixture = undefined;
     fx.init();
     defer fx.deinit();
@@ -119,7 +132,7 @@ test "a card lists the tab's panes in layer order with their directory and statu
             .{ .n = 2, .process = "zsh", .cwd = "/home/a", .state = .@"error" },
             .{ .n = 3, .process = "cargo", .cwd = "/srv", .state = .working, .progress = 40 },
             .{ .n = 4, .process = "vim", .cwd = "/home/a/notes" },
-            .{ .n = 5, .block_label = "deploy", .state = .blocked, .progress = 70 },
+            .{ .n = 5, .block_label = "deploy", .cwd = "/home/a/ops", .state = .blocked, .progress = 70 },
             .{ .n = 6, .process = "make", .state = .done, .msg = "Built 3 targets" },
         } },
         .{ .n = 7, .process = "zsh", .cwd = "/home/a", .children = tasks[0..6] },
@@ -149,7 +162,7 @@ test "a card lists the tab's panes in layer order with their directory and statu
         .{ .icon = rust_icon, .name = "cargo", .dir = "/srv", .state = .{ .progress = 40 } },
         .{ .icon = "nom-program-vim-symbolic", .name = "vim", .dir = "~/notes" },
         // A blocked pane's progress shows no pie: the pill says it.
-        .{ .icon = terminal, .name = "deploy", .state = .blocked },
+        .{ .icon = terminal, .name = "deploy", .dir = "~/ops", .state = .blocked },
         .{ .icon = fixture.build_icon, .name = "make", .msg = "Built 3 targets", .state = .done },
     };
     try testing.expectEqual(want.len, k.lines.len);
@@ -164,6 +177,15 @@ test "a card lists the tab's panes in layer order with their directory and statu
     const from = try build(a, h, s, v.window(api.testId(api.WindowId, 7)).?, &fx.cfg, now_ms, true);
     try testing.expectEqualStrings("work on This Computer", from.place);
     try testing.expectEqualStrings("zsh ~", from.title);
+    try testing.expect(!from.title_whole);
+
+    const w = v.window(api.testId(api.WindowId, 1)).?;
+    const third = try buildPane(a, h, w.block(api.testId(api.BlockId, 3)).?, &fx.cfg, now_ms);
+    try testing.expectEqualStrings("cargo /srv", third.title);
+    try testing.expect(third.title_whole);
+    try testing.expectEqual(@as(usize, 1), third.lines.len);
+    const first = try buildPane(a, h, w.block(api.testId(api.BlockId, 1)).?, &fx.cfg, now_ms);
+    try testing.expectEqual(@as(usize, 7), first.lines.len);
 
     const eighth = &h.facts.getPtr(api.testId(api.BlockId, 1)).?.status.items[8];
     eighth.state = .blocked;

@@ -28,8 +28,6 @@ pub const FakeWait = struct {
     clock: *FakeClock,
     ready_result: websocket_client.Readiness = .timed_out,
     calls: usize = 0,
-    /// Past this many waits for reading the wait fails: a loop that stops
-    /// reading ends at once rather than spinning on the fake waits.
     most_calls: usize = std.math.maxInt(usize),
 
     pub fn ready(self: *FakeWait, extra: []std.posix.pollfd, timeout_ms: i32) websocket_client.Wait.Error!websocket_client.Readiness {
@@ -61,8 +59,6 @@ pub const WriterSend = struct {
     }
 };
 
-/// RFC 6455's sample key's accept, and with the sample nonce the control
-/// connection's upgrade request and rex's 101 answer to it.
 pub const sample_accept = "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=";
 
 pub const golden_request =

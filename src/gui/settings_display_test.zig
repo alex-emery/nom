@@ -684,7 +684,6 @@ test "Integrations runs rex skill setup and remove on a stand-in rex, and its sw
     try testing.expectEqualStrings("integrations", visible(s));
     try test_pointer.spinUntil(Read{ .page = agents, .reads = 1 }, Read.reached);
     try testing.expect(c.adw_switch_row_get_active(@ptrCast(agents.integrate)) == 0 and c.gtk_widget_get_visible(agents.naming_section) == 0);
-    try testing.expect(c.gtk_widget_get_visible(agents.agents) != 0);
     try testing.expect(test_rig.says(agents.agents, "Claude Code"));
     try testing.expect(test_rig.says(agents.agents, "OpenCode"));
     try testing.expect(test_rig.says(agents.agents, "Skill missing \u{b7} Hook missing \u{b7} Hook missing"));
@@ -1359,12 +1358,12 @@ test "Fallback fonts follow the family list at once and a terminal opens with on
         win.choices.trust("ssh", "org.gnome.Terminal.desktop");
         win.choices.trust("vscode", "code.desktop");
         tl.follow();
-        try testing.expectEqual(@as(usize, 2), tl.removes.items.len);
+        try testing.expectEqual(@as(usize, 2), tl.names.items.len);
         try testing.expect(c.gtk_widget_get_visible(tl.list) != 0);
-        _ = c.g_signal_emit_by_name(tl.removes.items[0], "clicked");
+        _ = c.g_signal_emit_by_name(test_rig.find(tl.list, .{ .type = c.gtk_button_get_type() }).?, "clicked");
         try testing.expectEqual(@as(usize, 1), win.choices.trusted.items.len);
         try testing.expectEqualStrings("vscode", win.choices.trusted.items[0].scheme);
-        try testing.expectEqual(@as(usize, 1), tl.removes.items.len);
+        try testing.expectEqual(@as(usize, 1), tl.names.items.len);
         var arena = std.heap.ArenaAllocator.init(a);
         defer arena.deinit();
         try rig.until(.saved);

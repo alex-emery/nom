@@ -20,19 +20,14 @@ pub const Child = struct {
     /// What it forwards to, "HOST:PORT" or "scheme://host:port": the reuse
     /// key, never a path or query.
     target: []u8,
-    /// The port it was asked to listen on, 0 for a free one.
     listen: u16,
-    /// The read ends of the child's stdout and stderr; null once ended.
     out: ?c_int,
     err: ?c_int,
     out_watch: c_uint = 0,
     err_watch: c_uint = 0,
-    /// Where the child listens, from the URL it printed.
     port: ?u16 = null,
-    /// The line being read; once it listens, the URL it printed.
     line: [256]u8 = undefined,
     line_len: usize = 0,
-    /// The last line it wrote to stderr: why it failed.
     err_tail: [512]u8 = undefined,
     err_len: usize = 0,
     err_line: usize = 0,
@@ -42,6 +37,8 @@ pub const Child = struct {
     started_ms: u64,
     /// Sent SIGTERM: it ends with no failure to report, and isn't reused.
     stopped: bool = false,
+    tunnel_socket: []const u8 = "",
+    bind: []const u8 = "",
 
     pub fn url(self: *const Child) []const u8 {
         return if (self.port != null) self.line[0..self.line_len] else "";
@@ -57,8 +54,6 @@ pub const SignIn = struct { block: ?api.BlockId, seen: bool };
 /// How long a child has to print where it listens.
 pub const listen_within_ms = 30_000;
 
-/// What a child's stdout said: it listens on a port, or it ended (the pipe
-/// is closed then; `port` is null if it ended before listening).
 pub const Event = union(enum) { listening: u16, ended: ?u16 };
 
 pub const Forwards = struct {
@@ -80,16 +75,15 @@ pub const Forwards = struct {
         return rexPath(&buf) != null;
     }
 
-    /// Starts a child forwarding `target` and listening on `listen`, and
-    /// returns its index; the caller watches its out and err and hands them
-    /// to `read`.
     pub fn open(self: *Forwards, rex: [:0]const u8, host: []const u8, server: endpoint.Try, session: api.SessionId, target: []const u8, bind: []const u8, listen: u16, now_ms: u64) !usize {
         var arena = std.heap.ArenaAllocator.init(self.alloc);
         defer arena.deinit();
         const a = arena.allocator();
+        var socket: ssh_tunnel.Socket = undefined;
+        const tunnel_socket: []const u8 = if (server == .ssh) try ssh_tunnel.socketOf(server.ssh, &socket) else "";
         var server_arg: std.Io.Writer.Allocating = .init(a);
         try server_arg.writer.writeAll("--server=");
-        try endpoint.writeServer(&server_arg.writer, server);
+        try endpoint.writeServer(&server_arg.writer, if (server == .ssh) .{ .unix = tunnel_socket } else server);
         const server_arg_z = try server_arg.toOwnedSliceSentinel(0);
         const session_arg = try std.fmt.allocPrintSentinel(a, "--session={f}", .{session}, 0);
         const port_arg = try std.fmt.allocPrintSentinel(a, "--port={d}", .{listen}, 0);
@@ -99,9 +93,13 @@ pub const Forwards = struct {
         errdefer self.alloc.free(name);
         const held_target = try self.alloc.dupe(u8, target);
         errdefer self.alloc.free(held_target);
+        const held_socket = try self.alloc.dupe(u8, tunnel_socket);
+        errdefer self.alloc.free(held_socket);
+        const held_bind = try self.alloc.dupe(u8, bind);
+        errdefer self.alloc.free(held_bind);
         try self.children.ensureUnusedCapacity(self.alloc, 1);
-        const child = try os.spawn(rex, &argv, .{ .nowhere, .pipe, .pipe }, try ssh_tunnel.environment(a));
-        self.children.appendAssumeCapacity(.{ .pid = child.pid, .host = name, .session = session, .target = held_target, .listen = listen, .out = child.ends[1], .err = child.ends[2], .started_ms = now_ms });
+        const child = try os.spawn(rex, &argv, .{ .nowhere, .pipe, .pipe }, std.c.environ);
+        self.children.appendAssumeCapacity(.{ .pid = child.pid, .host = name, .session = session, .target = held_target, .listen = listen, .out = child.ends[1], .err = child.ends[2], .started_ms = now_ms, .tunnel_socket = held_socket, .bind = held_bind });
         return self.children.items.len - 1;
     }
 
@@ -118,10 +116,6 @@ pub const Forwards = struct {
         return .{ .event = event, .open = ch.out == fd or ch.err == fd };
     }
 
-    /// Reads what child i wrote on fd: the port of the first full stdout
-    /// line that names one, or the end of its stdout, after the rest of its
-    /// stderr. Null while there is nothing to say; stderr only keeps its
-    /// last line.
     fn readEvent(self: *Forwards, i: usize, fd: c_int) ?Event {
         const ch = &self.children.items[i];
         if (ch.err == fd) {
@@ -160,8 +154,6 @@ pub const Forwards = struct {
         }
     }
 
-    /// Reads what stderr holds now, keeping its last non-empty line. Only
-    /// its own watch's read closes it at its end.
     fn readErr(ch: *Child, at_end: enum { close_at_end, keep_open }) void {
         const fd = ch.err orelse return;
         var buf: [256]u8 = undefined;
@@ -206,8 +198,6 @@ pub const Forwards = struct {
         return null;
     }
 
-    /// The first child still starting past its time, which the caller
-    /// stops with a failure, or none.
     pub fn late(self: *const Forwards, now_ms: u64) ?usize {
         for (self.children.items, 0..) |ch, i| {
             if (ch.port == null and !ch.stopped and ch.out != null and now_ms >= ch.started_ms + listen_within_ms) return i;
@@ -231,14 +221,13 @@ pub const Forwards = struct {
         return null;
     }
 
-    /// SIGTERM: the child closes its blocks and exits; reap collects it.
     pub fn stop(self: *Forwards, i: usize) void {
-        self.children.items[i].stopped = true;
-        _ = linux.kill(self.children.items[i].pid, .TERM);
+        const ch = &self.children.items[i];
+        ssh_tunnel.closeAfter(ch.tunnel_socket, ch.pid);
+        if (!ch.stopped) _ = linux.kill(ch.pid, .TERM);
+        ch.stopped = true;
     }
 
-    /// Collects the children that have exited and whose stdout and stderr
-    /// have ended.
     pub fn reap(self: *Forwards) void {
         var i: usize = 0;
         while (i < self.children.items.len) {
@@ -255,6 +244,8 @@ pub const Forwards = struct {
             const ch = self.children.swapRemove(i);
             self.alloc.free(ch.host);
             self.alloc.free(ch.target);
+            self.alloc.free(ch.tunnel_socket);
+            self.alloc.free(ch.bind);
             if (ch.open_url) |u| self.alloc.free(u);
         }
     }
@@ -280,8 +271,6 @@ fn localhostPort(target: []const u8) ?[]const u8 {
     return null;
 }
 
-/// The port a URL that `rex forward open` printed listens on: the digits
-/// after the last ':' of its authority.
 pub fn listenPort(line: []const u8) ?u16 {
     const start = (std.mem.indexOf(u8, line, "://") orelse return null) + 3;
     const end = std.mem.indexOfAnyPos(u8, line, start, "/?#") orelse line.len;
@@ -356,7 +345,6 @@ test "listenPort reads the port from the URL a forward prints; a target's live c
     try std.testing.expectEqual(@as(?usize, 1), fwd.findTarget("box", s, "localhost:8080"));
     try std.testing.expectEqual(@as(?usize, null), fwd.findTarget("far", s, "localhost:8080"));
     try std.testing.expectEqual(@as(?usize, 1), fwd.childOf(13));
-    // Only the starting child has a deadline; it is late at 30 s, not before.
     try std.testing.expectEqual(@as(?u64, 1000 + listen_within_ms), fwd.nextDeadline());
     try std.testing.expectEqual(@as(?usize, null), fwd.late(1000 + listen_within_ms - 1));
     try std.testing.expectEqual(@as(?usize, 0), fwd.late(1000 + listen_within_ms));

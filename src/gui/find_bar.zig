@@ -27,7 +27,7 @@ pub const FindBar = struct {
             style.fadeIn(box, true);
             c.gtk_widget_set_halign(box, c.GTK_ALIGN_END);
             self.entry = c.gtk_search_entry_new().?;
-            g.connect(self.entry, "changed", &changed, self);
+            g.connect(self.entry, "changed", g.bind(FindBar, FindBar.changed), self);
             const keys = c.gtk_event_controller_key_new().?;
             c.gtk_event_controller_set_propagation_phase(keys, c.GTK_PHASE_CAPTURE);
             g.connect(keys, "key-pressed", &keyed, self);
@@ -35,12 +35,9 @@ pub const FindBar = struct {
             self.count = c.gtk_label_new("").?;
             c.gtk_widget_add_css_class(self.count, "nom-pill-plain");
             for ([_]*c.GtkWidget{ self.entry, self.count }) |w| c.gtk_box_append(@ptrCast(box), w);
-            const Button = struct { icon: [*:0]const u8, tip: ?[:0]const u8, func: *const fn (*c.GtkButton, ?*anyopaque) callconv(.c) void };
+            const Button = struct { icon: [:0]const u8, tip: ?[:0]const u8, func: *const fn (*c.GtkButton, ?*anyopaque) callconv(.c) void };
             for ([_]Button{ .{ .icon = "go-up-symbolic", .tip = tips[0], .func = &next }, .{ .icon = "go-down-symbolic", .tip = tips[1], .func = &previous }, .{ .icon = "window-close-symbolic", .tip = null, .func = &closed } }) |b| {
-                const button = c.gtk_button_new_from_icon_name(b.icon).?;
-                c.gtk_widget_add_css_class(button, "flat");
-                c.gtk_widget_set_focus_on_click(button, 0);
-                if (b.tip) |tip| c.gtk_widget_set_tooltip_text(button, tip.ptr);
+                const button = g.flatButton(b.icon, b.tip);
                 g.connect(button, "clicked", b.func, self);
                 c.gtk_box_append(@ptrCast(box), button);
             }
@@ -78,8 +75,7 @@ pub const FindBar = struct {
         return @ptrCast(@alignCast(data));
     }
 
-    fn changed(_: *c.GtkEditable, data: ?*anyopaque) callconv(.c) void {
-        const self = from(data);
+    fn changed(self: *FindBar) void {
         const text = g.editableText(self.entry);
         if (self.term) |t| t.pane.send(.{ .find = Needle.of(text) });
     }

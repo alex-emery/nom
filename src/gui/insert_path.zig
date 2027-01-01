@@ -41,7 +41,6 @@ pub const InsertPath = struct {
 
     pub fn create(alloc: std.mem.Allocator, calls: Calls, host: *store.Host, owner: store.Owner, session: api.SessionId, block: api.BlockId, recent: []const []const u8) !*InsertPath {
         const self = try alloc.create(InsertPath);
-        errdefer alloc.destroy(self);
         const box = c.gtk_box_new(c.GTK_ORIENTATION_VERTICAL, 6).?;
         const entry = c.gtk_entry_new().?;
         c.gtk_entry_set_placeholder_text(@ptrCast(entry), "Path");
@@ -72,7 +71,7 @@ pub const InsertPath = struct {
             .rows_arena = .init(alloc),
             .recent = recent,
         };
-        g.connect(entry, "changed", &changed, self);
+        g.connect(entry, "changed", g.bind(InsertPath, InsertPath.changed), self);
         g.connect(list, "row-activated", &activated, self);
         const keys = c.gtk_event_controller_key_new().?;
         c.gtk_event_controller_set_propagation_phase(keys, c.GTK_PHASE_CAPTURE);
@@ -215,8 +214,7 @@ pub const InsertPath = struct {
         return @ptrCast(@alignCast(data));
     }
 
-    fn changed(_: *c.GtkEditable, data: ?*anyopaque) callconv(.c) void {
-        const self = from(data);
+    fn changed(self: *InsertPath) void {
         if (self.relist()) self.fill();
     }
 
